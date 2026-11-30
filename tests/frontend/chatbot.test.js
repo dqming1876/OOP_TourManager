@@ -271,12 +271,12 @@ test('Renders inline booking form card when bookingDraft is incomplete and submi
   nameInput.value = 'Nguyễn An';
   phoneInput.value = '0912345678';
 
-  const submitListeners = formNode.listeners.submit || [];
+  const submitListeners = formNode.listeners.get('submit') || [];
   assert.equal(submitListeners.length, 1);
   submitListeners[0]({ preventDefault() {} });
 
   assert.equal(submitted.length, 1);
-  assert.deepEqual(submitted[0], {
+  assert.deepEqual({ ...submitted[0] }, {
     tourId: 'dn-3d',
     day: '2026-12-05',
     adults: 2,

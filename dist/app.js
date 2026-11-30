@@ -121,6 +121,53 @@ function matchesPrice(price, band) {
   );
 }
 
+function tourRangeControl(id, label, presets, unit, min, onChange) {
+  return `<div class="tour-range-control">
+    <label for="${id}">${label}</label>
+    <select id="${id}" onchange="${onChange}">
+      ${presets}<option value="custom">Tự nhập khoảng</option>
+    </select>
+    <div id="${id}-range" class="tour-range-values" hidden>
+      <label>Từ <input id="${id}-min" type="number" inputmode="numeric" min="${min}" step="1"
+        aria-label="${label} từ (${unit})" placeholder="${unit}" aria-describedby="${id}-error"
+        oninput="${onChange}" disabled></label>
+      <label>Đến <input id="${id}-max" type="number" inputmode="numeric" min="${min}" step="1"
+        aria-label="${label} đến (${unit})" placeholder="${unit}" aria-describedby="${id}-error"
+        oninput="${onChange}" disabled></label>
+      <small id="${id}-error" class="tour-range-error" aria-live="polite"></small>
+    </div>
+  </div>`;
+}
+
+function durationOptions() {
+  return '<option value="0">Mọi thời lượng</option>' +
+    [2, 3, 4].map((days) => `<option value="${days}">${days} ngày</option>`).join("");
+}
+
+function readTourRange(id) {
+  const mode = $(`#${id}`).value;
+  const custom = mode === "custom";
+  const lower = $(`#${id}-min`);
+  const upper = $(`#${id}-max`);
+  const error = $(`#${id}-error`);
+  $(`#${id}-range`).hidden = !custom;
+  lower.disabled = upper.disabled = !custom;
+  const min = lower.valueAsNumber;
+  const max = upper.valueAsNumber;
+  const invalid = custom && (!lower.validity.valid || !upper.validity.valid);
+  const reversed = custom && min > max;
+  const message = invalid ? `Nhập số nguyên từ ${lower.min} trở lên.`
+    : reversed ? "Mức từ phải nhỏ hơn hoặc bằng mức đến." : "";
+  if (error.textContent !== message) error.textContent = message;
+  lower.setAttribute("aria-invalid", String(custom && (!lower.validity.valid || reversed)));
+  upper.setAttribute("aria-invalid", String(custom && (!upper.validity.valid || reversed)));
+  return { mode, min, max, valid: !message };
+}
+
+function withinTourRange(value, { min, max }) {
+  return (Number.isNaN(min) || value >= min) && (Number.isNaN(max) || value <= max);
+}
+
 function home() {
   return `<section class="hero">
     <div class="hero-copy">
@@ -137,19 +184,12 @@ function home() {
     <small class="source">Nguồn ảnh: Wikimedia Commons</small>
     </div>
     </section>
-    <form class="searchbar" onsubmit="searchHome(event)">
+    <form class="searchbar" id="home-tour-search" onsubmit="searchHome(event)" novalidate>
     <label>Bạn muốn đi miền nào?<select id="home-province">
     <option value="">Tất cả</option>${options()}</select>
     </label>
-    <label>Khoảng giá<select id="home-price">${priceOptions()}</select>
-    </label>
-    <label>Thời gian<select id="home-days">
-    <option value="0">Mọi thời lượng</option>
-    <option value="2">2 ngày</option>
-    <option value="3">3 ngày</option>
-    <option value="4">4 ngày</option>
-    </select>
-    </label>
+    ${tourRangeControl("home-price", "Khoảng giá", priceOptions(), "VND", 0, "readTourRange('home-price')")}
+    ${tourRangeControl("home-days", "Thời lượng", durationOptions(), "ngày", 1, "readTourRange('home-days')")}
     <button>Tìm tour →</button>
     </form>
     <section class="wrap">
@@ -199,13 +239,21 @@ function provinceCard(p) {
 }
 function searchHome(e) {
   e.preventDefault();
-  location.hash =
-    "tours?region=" +
-    encodeURIComponent($("#home-province").value) +
-    "&price=" +
-    $("#home-price").value +
-    "&days=" +
-    $("#home-days").value;
+  const filters = new URLSearchParams({ region: $("#home-province").value });
+  for (const key of ["price", "days"]) {
+    const id = "home-" + key;
+    const range = readTourRange(id);
+    if (!range.valid) {
+      $(`#${id}-range [aria-invalid="true"]`).focus();
+      return;
+    }
+    filters.set(key, range.mode);
+    if (range.mode === "custom") {
+      if (!Number.isNaN(range.min)) filters.set(key + "Min", range.min);
+      if (!Number.isNaN(range.max)) filters.set(key + "Max", range.max);
+    }
+  }
+  location.hash = "tours?" + filters;
 }
 function catalog() {
   return `<section id="frm010_dm_tra_cuu_tour" class="wrap">
@@ -216,13 +264,8 @@ function catalog() {
     <input id="q" placeholder="Tìm tên tour, điểm đến…" aria-label="Tìm tour" oninput="filterTours()">
     <select id="p" aria-label="Miền" onchange="filterTours()">
     <option value="">Tất cả</option>${options()}</select>
-    <select id="price" aria-label="Giá" onchange="filterTours()">${priceOptions()}</select>
-    <select id="days" aria-label="Số ngày" onchange="filterTours()">
-    <option value="0">Mọi thời lượng</option>
-    <option value="2">2 ngày</option>
-    <option value="3">3 ngày</option>
-    <option value="4">4 ngày</option>
-    </select>
+    ${tourRangeControl("price", "Khoảng giá", priceOptions(), "VND", 0, "filterTours()")}
+    ${tourRangeControl("days", "Thời lượng", durationOptions(), "ngày", 1, "filterTours()")}
     </div>
     <div class="toolbar">
     <label>Khởi hành từ<input type="date" id="from-date" onchange="filterTours()">
@@ -250,6 +293,9 @@ function resetTourFilters() {
   $("#p").value = "";
   $("#price").value = "0";
   $("#days").value = "0";
+  for (const id of ["price-min", "price-max", "days-min", "days-max"]) {
+    document.getElementById(id).value = "";
+  }
   $("#from-date").value = "";
   $("#sort").value = "default";
   filterTours();
@@ -259,8 +305,9 @@ function filterTours(showMore = false) {
   visibleTours = showMore ? visibleTours + 12 : 12;
   const query = $("#q").value.trim().toLocaleLowerCase("vi");
   const region = $("#p").value;
-  const price = Number($("#price").value);
-  const days = Number($("#days").value);
+  const price = readTourRange("price");
+  const days = readTourRange("days");
+  if (!price.valid || !days.valid) return;
   const from = $("#from-date").value;
   const sort = $("#sort").value;
   const firstDeparture = (tour) =>
@@ -276,8 +323,12 @@ function filterTours(showMore = false) {
     (tour) =>
       !tour.hidden &&
       (!region || province(tour.province).region === region) &&
-      matchesPrice(tour.bookingPrice ?? tour.price, price) &&
-      (!days || tour.days === days) &&
+      (price.mode === "custom"
+        ? withinTourRange(tour.bookingPrice ?? tour.price, price)
+        : matchesPrice(tour.bookingPrice ?? tour.price, Number(price.mode))) &&
+      (days.mode === "custom"
+        ? withinTourRange(tour.days, days)
+        : days.mode === "0" || tour.days === Number(days.mode)) &&
       (!from || tour.dates.some((day) => day >= from)) &&
       (tour.title + " " + tour.province)
         .toLocaleLowerCase("vi")
@@ -737,10 +788,18 @@ function observeTourSections() {
   for (const section of sections) tourObserver.observe(section);
 }
 
+let lastRenderedHash;
+
 function render() {
   const adminNav = $("#admin-nav");
   if (adminNav) adminNav.hidden = user?.role !== "admin";
-  $("#account").textContent = user ? user.name + " →" : "Đăng nhập →";
+  $("#account").textContent = user?.name || "Đăng nhập";
+  const filterValues = lastRenderedHash === location.hash
+    ? Array.from(document.querySelectorAll(
+      "#home-tour-search :is(input, select), #frm010_dm_tra_cuu_tour .toolbar :is(input, select)",
+    ), ({ id, value }) => [id, value])
+    : [];
+  lastRenderedHash = location.hash;
   const [path, query] = (location.hash.slice(1) || "home").split("?");
   const [page, id] = path.split("/");
   const views = {
@@ -761,12 +820,24 @@ function render() {
       filters.get("region") ||
       PROVINCES.find((p) => p.name === filters.get("province"))?.region ||
       "";
-    $("#price").value = ["1", "2", "3", "4", "5"].includes(filters.get("price"))
-      ? filters.get("price")
-      : "0";
-    $("#days").value = filters.get("days") || "0";
-    filterTours();
+    for (const key of ["price", "days"]) {
+      const select = $(`#${key}`);
+      const mode = filters.get(key);
+      if (Array.from(select.options).some((option) => option.value === mode)) {
+        select.value = mode;
+      }
+      if (mode === "custom") {
+        $(`#${key}-min`).value = filters.get(key + "Min") || "";
+        $(`#${key}-max`).value = filters.get(key + "Max") || "";
+      }
+    }
   }
+  for (const [id, value] of filterValues) document.getElementById(id).value = value;
+  if (page === "home") {
+    readTourRange("home-price");
+    readTourRange("home-days");
+  }
+  if (page === "tours") filterTours();
   if (page === "admin") openAdmin();
   observeTourSections();
   const title =
