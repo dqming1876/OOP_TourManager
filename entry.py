@@ -1,11 +1,15 @@
 """Cloudflare Python Worker. The binding, secrets and assets keep their original names."""
 
+import json
+
+import js
 from js import Headers, Object, TextEncoder, Response as JSResponse, crypto
 from pyodide.ffi import JsProxy, to_js
 from workers import Response as WorkerResponse, WorkerEntrypoint
 
 from backend.app import Application, Request, Response
 from backend.auth import Settings
+from backend.chatbot import build_chat_responder
 from backend.pricing import pricing_from_percent
 
 
@@ -63,6 +67,24 @@ async def derive_password(password, salt):
     return digest.to_bytes().hex()
 
 
+async def worker_http_post(url, headers, payload, timeout):
+    options = {
+        "method": "POST",
+        "headers": headers,
+        "body": json.dumps(payload, ensure_ascii=False),
+    }
+    abort_signal = getattr(js, "AbortSignal", None)
+    if abort_signal is not None and hasattr(abort_signal, "timeout"):
+        options["signal"] = abort_signal.timeout(int(timeout * 1000))
+    reply = await js.fetch(url, to_js(options, dict_converter=Object.fromEntries))
+    if not reply.ok:
+        raise OSError(f"HTTP {reply.status}")
+    parsed = json.loads(await reply.text())
+    if not isinstance(parsed, dict):
+        raise ValueError("Invalid JSON object from LLM endpoint")
+    return parsed
+
+
 app = Application(derive=derive_password)
 
 
@@ -86,7 +108,16 @@ class Default(WorkerEntrypoint):
             ))
 
         pricing = pricing_from_percent(setting(env, "BOOKING_DISCOUNT_PERCENT"))
-        response = await app.fetch(WorkerRequest(request), db, settings, assets, pricing=pricing)
+        chat_responder = build_chat_responder(
+            setting(env, "CHATBOT_API_URL"),
+            setting(env, "CHATBOT_API_KEY"),
+            model=setting(env, "CHATBOT_MODEL") or setting(env, "GEMINI_MODEL"),
+            gemini_api_key=setting(env, "GEMINI_API_KEY"),
+            transport=worker_http_post,
+        )
+        response = await app.fetch(
+            WorkerRequest(request), db, settings, assets, pricing=pricing, chat_responder=chat_responder
+        )
         if not isinstance(response, Response):
             return WorkerResponse(response)
         headers = Headers.new()

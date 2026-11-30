@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import unquote, urlsplit
 
 from backend.app import Request, Response
+from backend.chatbot import build_chat_responder
 from backend.pricing import pricing_from_percent
 from scripts.demo_data import DEMO_PASSWORD, demo_sql
 from scripts.sqlite_worker import ROOT, LocalWorker
@@ -63,11 +64,18 @@ def handler_for(worker, port):
 def main():
     port = int(os.environ.get("MINGO_DEMO_PORT", "4173"))
     pricing = pricing_from_percent(os.environ.get("MINGO_DISCOUNT_PERCENT"))
+    chat_responder = build_chat_responder(
+        os.environ.get("CHATBOT_API_URL"),
+        os.environ.get("CHATBOT_API_KEY"),
+        model=os.environ.get("CHATBOT_MODEL") or os.environ.get("GEMINI_MODEL"),
+        gemini_api_key=os.environ.get("GEMINI_API_KEY"),
+    )
     worker = LocalWorker(
         admin_password=os.environ.get("MINGO_DEMO_PASSWORD"),
         seed=demo_sql(),
         assets=assets,
         pricing=pricing,
+        chat_responder=chat_responder,
     )
     try:
         with HTTPServer(("127.0.0.1", port), handler_for(worker, port)) as server:

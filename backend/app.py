@@ -2,12 +2,15 @@
 
 import json
 import logging
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from time import monotonic
 from urllib.parse import parse_qsl, urlsplit
 from uuid import uuid4
 
 from .auth import ADMIN_COOKIE, CUSTOMER_COOKIE, clear_cookie, create_session, derive_password, session_identity
+from .chatbot import ChatResponder, ChatService, RuleBasedTourResponder
 from .domain import ADMIN, CUSTOMER, AccessError, AppError, ValidationError, text_length
 from .destinations import DestinationsService
 from .pricing import PricingPolicy, StandardPrice
@@ -164,6 +167,37 @@ async def operations_route(request, url, catalog, bookings, reports, access, des
     return json_response({"ok": True})
 
 
+class ChatRateLimiter:
+    """Lightweight sliding-window rate limiter dedicated to /api/chat."""
+
+    def __init__(self, limit=30, window_seconds=60.0, clock=monotonic):
+        self.limit = limit
+        self.window_seconds = window_seconds
+        self.clock = clock
+        self._hits: dict[str, deque[float]] = {}
+
+    def check(self, address: str) -> None:
+        now = self.clock()
+        cutoff = now - self.window_seconds
+        if len(self._hits) > 512:
+            expired = [key for key, q in self._hits.items() if not q or q[-1] <= cutoff]
+            for key in expired:
+                del self._hits[key]
+        bucket = self._hits.setdefault(address, deque())
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        if len(bucket) >= self.limit:
+            raise AppError(429, "Bạn đang gửi tin nhắn quá nhanh. Vui lòng thử lại sau ít phút.")
+        bucket.append(now)
+
+
+async def chat_route(request, chat_service, limiter):
+    require_post(request)
+    limiter.check(request.header("CF-Connecting-IP") or "local")
+    body = await read_object(request, 8192)
+    return json_response(await chat_service.ask(body))
+
+
 def local_day():
     return datetime.now(VIETNAM).date().isoformat()
 
@@ -178,18 +212,45 @@ class Repositories:
 
 
 class Application:
-    def __init__(self, repositories=None, today=local_day, derive=derive_password, pricing: PricingPolicy | None = None):
+    def __init__(
+        self,
+        repositories=None,
+        today=local_day,
+        derive=derive_password,
+        pricing: PricingPolicy | None = None,
+        chat_responder: ChatResponder | None = None,
+        chat_limiter: ChatRateLimiter | None = None,
+    ):
         self.repositories = repositories or Repositories()
         self.today = today
         self.derive = derive
         self.pricing = StandardPrice() if pricing is None else pricing
+        self.chat_responder = RuleBasedTourResponder() if chat_responder is None else chat_responder
+        self.chat_limiter = ChatRateLimiter() if chat_limiter is None else chat_limiter
 
-    async def fetch(self, request, db, settings, assets, pricing: PricingPolicy | None = None):
+    async def fetch(
+        self,
+        request,
+        db,
+        settings,
+        assets,
+        pricing: PricingPolicy | None = None,
+        chat_responder: ChatResponder | None = None,
+    ):
         url = urlsplit(request.url)
         policy = self.pricing if pricing is None else pricing
+        responder = self.chat_responder if chat_responder is None else chat_responder
         try:
             if url.path.startswith("/api/"):
                 repo = self.repositories
+                if url.path == "/api/chat":
+                    if db is None:
+                        raise AppError(503, "Hệ thống tư vấn tour chưa sẵn sàng.")
+                    catalog_repo = (
+                        repo.catalog(db, policy) if repo.catalog is TourCatalogRepository else repo.catalog(db)
+                    )
+                    chat_service = ChatService(catalog_repo, repo.destinations(db), responder, self.today())
+                    return await chat_route(request, chat_service, self.chat_limiter)
                 accounts = AccountsService(repo.accounts(db) if db is not None else None, settings, self.derive)
                 if not url.path.startswith("/api/ops/"):
                     return await accounts_route(request, url.path, accounts, settings)

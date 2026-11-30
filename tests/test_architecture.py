@@ -66,8 +66,9 @@ class Architecture(IsolatedAsyncioTestCase):
         self.assertFalse(dependencies["domain"])
         self.assertFalse(dependencies["pricing"])
         self.assertLessEqual(dependencies["services"], {"domain", "auth", "ports", "login_limits"})
+        self.assertLessEqual(dependencies["chatbot"], {"domain", "ports"})
         self.assertNotIn("services", dependencies["repositories"])
-        for name in ("app", "domain", "services", "destinations", "login_limits", "pricing"):
+        for name in ("app", "domain", "services", "destinations", "login_limits", "pricing", "chatbot"):
             for node in ast.walk(modules[name]):
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
                     self.assertNotRegex(node.value, r"(?i)\b(SELECT .+ FROM|INSERT INTO|UPDATE .+ SET|DELETE FROM)\b")
