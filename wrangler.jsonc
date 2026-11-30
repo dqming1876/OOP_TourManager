@@ -2,7 +2,8 @@
   "name": "mingo",
   "main": ".wrangler/python-src/entry.py",
   "compatibility_flags": [
-    "python_workers"
+    "python_workers",
+    "disable_python_external_sdk"
   ],
   "compatibility_date": "2026-11-14",
   "workers_dev": true,
