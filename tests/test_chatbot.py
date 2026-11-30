@@ -353,13 +353,24 @@ class ChatbotHttpIntegrationTests(IsolatedAsyncioTestCase):
         )
         self.addCleanup(worker.database.close)
 
-        # Turn 1: User asks chatbot to book Đà Lạt
+        # Turn 1: User asks chatbot to book Đà Lạt -> gets inline booking form options
         r1 = await api(worker, "/api/chat", {"message": "Đặt tour Đà Lạt giúp mình"})
         self.assertEqual(r1.status, 200)
         b1 = json.loads(r1.body)
         self.assertEqual(b1["bookingDraft"]["tourId"], "dalat")
         self.assertFalse(b1["bookingDraft"]["ready"])
         self.assertEqual(b1["bookingDraft"]["missing"], ["day", "adults", "name", "phone"])
+        self.assertEqual(
+            b1["bookingDraft"]["availableDepartures"],
+            [{"day": "2028-03-08", "remaining": 4}],
+        )
+
+        # Turn 1b: Generic booking request without tour name -> returns availableTours for dropdown
+        r_generic = await api(worker, "/api/chat", {"message": "Đặt tour giúp mình"})
+        self.assertEqual(r_generic.status, 200)
+        b_gen = json.loads(r_generic.body)
+        self.assertFalse(b_gen["bookingDraft"]["ready"])
+        self.assertTrue(any(t["id"] == "dalat" for t in b_gen["bookingDraft"]["availableTours"]))
 
         # Turn 2: User provides date + adults + children (too many seats: 5 > 4 remaining)
         r_over = await api(worker, "/api/chat", {

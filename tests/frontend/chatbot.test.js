@@ -233,3 +233,55 @@ test('Renders booking confirmation card safely (XSS-proof) and submits to /api/o
   assert.equal(sent[0].body.expectedPrice, 2890000);
   assert.equal(sent[0].body.requestId, 'req-chat-1');
 });
+
+test('Renders inline booking form card when bookingDraft is incomplete and submits filled data', () => {
+  const ctx = loadContext();
+  const doc = createFakeDocument();
+  const submitted = [];
+
+  const draft = {
+    tourId: 'dn-3d',
+    tourTitle: 'Đà Nẵng & Hội An — nắng bên hiên',
+    unitPrice: 4590000,
+    ready: false,
+    missing: ['day', 'adults', 'name', 'phone'],
+    availableDepartures: [
+      { day: '2026-12-05', remaining: 24 },
+      { day: '2026-12-12', remaining: 10 },
+    ],
+  };
+
+  const msgNode = ctx.createChatMessageElement(
+    doc,
+    { role: 'assistant', text: 'Mình đã mở phiếu đặt tour bên dưới.', bookingDraft: draft },
+    { onSubmitBookingForm: (filled) => submitted.push(filled) },
+  );
+
+  const formNode = msgNode.findAll((n) => n.className === 'chat-booking-form')[0];
+  assert.ok(formNode);
+  const daySelect = formNode.findAll((n) => n.name === 'day')[0];
+  const adultsInput = formNode.findAll((n) => n.name === 'adults')[0];
+  const childrenInput = formNode.findAll((n) => n.name === 'children')[0];
+  const nameInput = formNode.findAll((n) => n.name === 'name')[0];
+  const phoneInput = formNode.findAll((n) => n.name === 'phone')[0];
+
+  daySelect.value = '2026-12-05';
+  adultsInput.value = '2';
+  childrenInput.value = '1';
+  nameInput.value = 'Nguyễn An';
+  phoneInput.value = '0912345678';
+
+  const submitListeners = formNode.listeners.submit || [];
+  assert.equal(submitListeners.length, 1);
+  submitListeners[0]({ preventDefault() {} });
+
+  assert.equal(submitted.length, 1);
+  assert.deepEqual(submitted[0], {
+    tourId: 'dn-3d',
+    day: '2026-12-05',
+    adults: 2,
+    children: 1,
+    name: 'Nguyễn An',
+    phone: '0912345678',
+  });
+});

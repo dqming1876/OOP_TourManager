@@ -190,9 +190,11 @@ class BookingDraftDTO:
     remaining_seats: int | None = None
     ready: bool = False
     missing: tuple[str, ...] = ()
+    available_departures: tuple[tuple[str, int], ...] = ()
+    available_tours: tuple[tuple[str, str, int, tuple[tuple[str, int], ...]], ...] = ()
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "tourId": self.tour_id,
             "tourTitle": self.tour_title,
             "day": self.day,
@@ -206,6 +208,22 @@ class BookingDraftDTO:
             "ready": self.ready,
             "missing": list(self.missing),
         }
+        if self.available_departures:
+            payload["availableDepartures"] = [
+                {"day": dep_day, "remaining": rem}
+                for dep_day, rem in self.available_departures
+            ]
+        if self.available_tours:
+            payload["availableTours"] = [
+                {
+                    "id": tid,
+                    "title": title,
+                    "price": price,
+                    "departures": [{"day": dep_day, "remaining": rem} for dep_day, rem in deps],
+                }
+                for tid, title, price, deps in self.available_tours
+            ]
+        return payload
 
 
 def _clean_draft_input(raw: object) -> MappingProxyType:
@@ -830,19 +848,31 @@ class RuleBasedTourResponder(ChatResponder):
                 name = candidate
 
         if tour is None:
+            open_tour_options: list[tuple[str, str, int, tuple[tuple[str, int], ...]]] = []
+            for t in context.tours:
+                if t.get("hidden"):
+                    continue
+                t_deps = open_departures(t, context.today)
+                if not t_deps:
+                    continue
+                open_tour_options.append((
+                    str(t.get("id", "")),
+                    str(t.get("title", "")),
+                    effective_price(t),
+                    tuple((str(d["day"]), int(d["remaining"])) for d in t_deps),
+                ))
             draft = BookingDraftDTO(
                 adults=adults, children=children, name=name, phone=phone,
                 ready=False, missing=("tourId",),
+                available_tours=tuple(open_tour_options),
             )
-            sample_tours = self._select_tours(query, context, ignore_price_days=True)
-            suggestions = tuple(f"Đặt tour {t.province}" for t in sample_tours[:3]) + ("Hủy đặt tour",)
             return ChatResponseDTO(
                 reply=(
-                    "Mình sẵn sàng hỗ trợ đặt tour cho bạn! Bạn muốn đặt tour nào (ví dụ: Đà Lạt, Đà Nẵng & Hội An, Hạ Long, Sa Pa...)?\n"
-                    "Bạn có thể nhắn kèm luôn ngày khởi hành, số người lớn, số trẻ em, họ tên và số điện thoại."
+                    "Mình đã mở phiếu đặt tour bên dưới. Bạn chọn tour, ngày khởi hành "
+                    "và điền thông tin khách rồi bấm \"Tiếp tục xác nhận\" nhé!"
                 ),
-                tours=sample_tours,
-                suggestions=suggestions,
+                tours=(),
+                suggestions=(),
                 source="rule_based",
                 booking_draft=draft,
             )
@@ -892,6 +922,11 @@ class RuleBasedTourResponder(ChatResponder):
                     "Vui lòng giảm số khách hoặc chọn đợt khởi hành khác."
                 )
 
+        phone_error = ""
+        if phone and not contact_phone(phone, r"[0-9+\-.() ]{8,20}"):
+            phone_error = "Số điện thoại chưa đúng định dạng (ví dụ: 0912345678). Vui lòng kiểm tra lại."
+            phone = None
+
         missing: list[str] = []
         if not day:
             missing.append("day")
@@ -903,7 +938,8 @@ class RuleBasedTourResponder(ChatResponder):
             missing.append("phone")
 
         total_price = (adults + (children or 0)) * unit_price if adults is not None else None
-        ready = (not missing) and (not date_error) and (not seat_error)
+        ready = (not missing) and (not date_error) and (not seat_error) and (not phone_error)
+        dep_options = tuple((str(d["day"]), int(d["remaining"])) for d in departures)
 
         draft = BookingDraftDTO(
             tour_id=tour_id,
@@ -918,6 +954,7 @@ class RuleBasedTourResponder(ChatResponder):
             remaining_seats=remaining_seats,
             ready=ready,
             missing=tuple(missing),
+            available_departures=dep_options,
         )
 
         if ready:
@@ -926,52 +963,29 @@ class RuleBasedTourResponder(ChatResponder):
                     "Mình đã tổng hợp đầy đủ thông tin đơn đặt tour. "
                     "Bạn vui lòng kiểm tra lại bảng tóm tắt bên dưới và bấm \"Xác nhận đặt tour\" để lưu đơn vào hệ thống:"
                 ),
-                suggestions=("Sửa số khách", "Đổi ngày khởi hành", "Hủy đặt tour"),
+                suggestions=(),
                 source="rule_based",
                 booking_draft=draft,
             )
 
-        lines: list[str] = [f"Đang chuẩn bị đơn đặt tour: {tour_title} ({format_vnd(unit_price)}/khách)."]
+        lines: list[str] = []
         if date_error:
             lines.append(date_error)
         if seat_error:
             lines.append(seat_error)
-
-        collected: list[str] = []
-        if day:
-            collected.append(f"Ngày đi {format_vn_date(day)}")
-        if adults is not None:
-            collected.append(f"{adults} người lớn, {children or 0} trẻ em")
-        if name:
-            collected.append(f"Tên: {name}")
-        if phone:
-            collected.append(f"SĐT: {phone}")
-        if collected:
-            lines.append("• Đã có: " + " | ".join(collected) + ".")
-
-        ask_parts: list[str] = []
-        quick: list[str] = []
-        if "day" in missing:
-            open_dates = [f"{format_vn_date(str(d['day']))} (còn {d['remaining']} chỗ)" for d in departures[:3]]
-            ask_parts.append("ngày khởi hành (hiện còn: " + ", ".join(open_dates) + ")")
-            for d in departures[:2]:
-                quick.append(f"Chọn ngày {format_vn_date(str(d['day']))}")
-        if "adults" in missing:
-            ask_parts.append("số người lớn và số trẻ em")
-            quick.append("2 người lớn, 0 trẻ em")
-            quick.append("2 người lớn, 1 trẻ em")
-        if "name" in missing:
-            ask_parts.append("họ tên người đại diện")
-        if "phone" in missing:
-            ask_parts.append("số điện thoại liên hệ")
-
-        if ask_parts:
-            lines.append("• Vui lòng bổ sung: " + ", ".join(ask_parts) + ".")
-        quick.append("Hủy đặt tour")
+        if phone_error:
+            lines.append(phone_error)
+        if lines:
+            lines.append("Bạn vui lòng điều chỉnh thông tin trong phiếu đặt tour bên dưới rồi bấm \"Tiếp tục xác nhận\" nhé!")
+        else:
+            lines.append(
+                f"Mình đã mở phiếu đặt tour \"{tour_title}\" ({format_vnd(unit_price)}/khách). "
+                "Bạn điền thông tin bên dưới rồi bấm \"Tiếp tục xác nhận\" nhé!"
+            )
 
         return ChatResponseDTO(
             reply="\n".join(lines),
-            suggestions=tuple(quick[:4]),
+            suggestions=(),
             source="rule_based",
             booking_draft=draft,
         )

@@ -1541,6 +1541,79 @@ form[data-validated] .stepper input[type="number"] {
   white-space: nowrap;
 }
 .chat-tour-link:hover { background: var(--ink); color: white; border-color: var(--ink); }
+.chat-booking-form {
+  width: 100%;
+  background: white;
+  border: 1.5px solid #cbd3c4;
+  border-top: 3px solid var(--orange);
+  border-radius: 8px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chat-booking-tour-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.35;
+}
+.chat-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #48584f;
+  margin: 0;
+}
+.chat-field-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.chat-field-input {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 7px 9px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  background: #fbfcf9;
+  border: 1px solid #c9cec1;
+  border-radius: 5px;
+}
+.chat-field-input:focus {
+  outline: 2px solid rgba(196, 86, 52, 0.25);
+  border-color: var(--orange);
+  background: white;
+}
+.chat-field-input:disabled {
+  opacity: 0.65;
+  background: #f0f2ec;
+}
+.chat-booking-preview {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-top: 6px;
+  border-top: 1px solid #eceee5;
+  font-size: 12px;
+  color: #54645c;
+}
+.chat-booking-preview strong {
+  color: var(--orange);
+  font-size: 13.5px;
+}
+.chat-booking-error {
+  margin: 0;
+  font-size: 11.5px;
+  color: #a12c25;
+  font-weight: 500;
+}
+.chat-booking-error:empty { display: none; }
 .chat-confirm-card {
   width: 100%;
   background: white;

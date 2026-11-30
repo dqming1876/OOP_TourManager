@@ -94,6 +94,281 @@ function createTourCardElement(doc, tour, handlers = {}) {
   return card;
 }
 
+function createBookingFormElement(doc, draft, handlers = {}) {
+  const form = doc.createElement("form");
+  form.className = "chat-booking-form";
+  form.setAttribute("novalidate", "");
+  form.setAttribute("aria-label", "Phiếu thông tin đặt tour");
+
+  const heading = doc.createElement("div");
+  heading.className = "chat-confirm-heading";
+  heading.textContent = "PHIẾU THÔNG TIN ĐẶT TOUR";
+  form.appendChild(heading);
+
+  const availableTours = Array.isArray(draft?.availableTours) ? draft.availableTours : [];
+  let selectedTourId = String(draft?.tourId || (availableTours[0]?.id || ""));
+  let selectedUnitPrice = Number(draft?.unitPrice || availableTours[0]?.price || 0);
+  let currentDepartures = Array.isArray(draft?.availableDepartures) && draft.availableDepartures.length > 0
+    ? draft.availableDepartures
+    : (Array.isArray(availableTours[0]?.departures) ? availableTours[0].departures : []);
+
+  let tourSelect = null;
+  if (draft?.tourId && draft?.tourTitle) {
+    const tourInfo = doc.createElement("p");
+    tourInfo.className = "chat-booking-tour-title";
+    tourInfo.textContent = `${String(draft.tourTitle)} · ${formatChatPrice(draft.unitPrice)}/khách`;
+    form.appendChild(tourInfo);
+  } else if (availableTours.length > 0) {
+    const tourField = doc.createElement("label");
+    tourField.className = "chat-field";
+    const tourLbl = doc.createElement("span");
+    tourLbl.textContent = "Chọn tour";
+    tourSelect = doc.createElement("select");
+    tourSelect.name = "tourId";
+    tourSelect.className = "chat-field-input";
+    availableTours.forEach((t) => {
+      const opt = doc.createElement("option");
+      opt.value = String(t.id || "");
+      opt.textContent = `${String(t.title || "")} (${formatChatPrice(t.price)})`;
+      if (opt.value === selectedTourId) opt.selected = true;
+      tourSelect.appendChild(opt);
+    });
+    tourField.appendChild(tourLbl);
+    tourField.appendChild(tourSelect);
+    form.appendChild(tourField);
+  }
+
+  // Departure date select
+  const dayField = doc.createElement("label");
+  dayField.className = "chat-field";
+  const dayLbl = doc.createElement("span");
+  dayLbl.textContent = "Ngày khởi hành";
+  const daySelect = doc.createElement("select");
+  daySelect.name = "day";
+  daySelect.className = "chat-field-input";
+
+  function populateDepartures(deps, preferredDay) {
+    while (daySelect.firstChild) daySelect.removeChild(daySelect.firstChild);
+    (Array.isArray(deps) ? deps : []).forEach((dep, idx) => {
+      const opt = doc.createElement("option");
+      opt.value = String(dep.day || "");
+      const rem = Number(dep.remaining);
+      opt.textContent = Number.isFinite(rem)
+        ? `${formatChatDate(dep.day)} (còn ${rem} chỗ)`
+        : formatChatDate(dep.day);
+      if (preferredDay ? opt.value === preferredDay : idx === 0) {
+        opt.selected = true;
+      }
+      daySelect.appendChild(opt);
+    });
+  }
+  populateDepartures(currentDepartures, draft?.day || "");
+  dayField.appendChild(dayLbl);
+  dayField.appendChild(daySelect);
+  form.appendChild(dayField);
+
+  // Guest counts row (adults + children)
+  const guestRow = doc.createElement("div");
+  guestRow.className = "chat-field-row";
+
+  const adultsField = doc.createElement("label");
+  adultsField.className = "chat-field";
+  const adultsLbl = doc.createElement("span");
+  adultsLbl.textContent = "Người lớn";
+  const adultsInput = doc.createElement("input");
+  adultsInput.type = "number";
+  adultsInput.name = "adults";
+  adultsInput.className = "chat-field-input";
+  adultsInput.setAttribute("min", "1");
+  adultsInput.setAttribute("max", "100");
+  adultsInput.value = Number.isInteger(draft?.adults) && draft.adults >= 1 ? String(draft.adults) : "1";
+  adultsField.appendChild(adultsLbl);
+  adultsField.appendChild(adultsInput);
+
+  const childrenField = doc.createElement("label");
+  childrenField.className = "chat-field";
+  const childrenLbl = doc.createElement("span");
+  childrenLbl.textContent = "Trẻ em";
+  const childrenInput = doc.createElement("input");
+  childrenInput.type = "number";
+  childrenInput.name = "children";
+  childrenInput.className = "chat-field-input";
+  childrenInput.setAttribute("min", "0");
+  childrenInput.setAttribute("max", "99");
+  childrenInput.value = Number.isInteger(draft?.children) && draft.children >= 0 ? String(draft.children) : "0";
+  childrenField.appendChild(childrenLbl);
+  childrenField.appendChild(childrenInput);
+
+  guestRow.appendChild(adultsField);
+  guestRow.appendChild(childrenField);
+  form.appendChild(guestRow);
+
+  // Contact name
+  const nameField = doc.createElement("label");
+  nameField.className = "chat-field";
+  const nameLbl = doc.createElement("span");
+  nameLbl.textContent = "Họ tên người đại diện";
+  const nameInput = doc.createElement("input");
+  nameInput.type = "text";
+  nameInput.name = "name";
+  nameInput.className = "chat-field-input";
+  nameInput.setAttribute("maxlength", "80");
+  nameInput.setAttribute("placeholder", "VD: Nguyễn Văn A");
+  nameInput.value = typeof draft?.name === "string" ? draft.name : "";
+  nameField.appendChild(nameLbl);
+  nameField.appendChild(nameInput);
+  form.appendChild(nameField);
+
+  // Phone
+  const phoneField = doc.createElement("label");
+  phoneField.className = "chat-field";
+  const phoneLbl = doc.createElement("span");
+  phoneLbl.textContent = "Số điện thoại liên hệ";
+  const phoneInput = doc.createElement("input");
+  phoneInput.type = "tel";
+  phoneInput.name = "phone";
+  phoneInput.className = "chat-field-input";
+  phoneInput.setAttribute("maxlength", "20");
+  phoneInput.setAttribute("placeholder", "VD: 0912345678");
+  phoneInput.value = typeof draft?.phone === "string" ? draft.phone : "";
+  phoneField.appendChild(phoneLbl);
+  phoneField.appendChild(phoneInput);
+  form.appendChild(phoneField);
+
+  // Live total preview
+  const previewRow = doc.createElement("div");
+  previewRow.className = "chat-booking-preview";
+  const previewLabel = doc.createElement("span");
+  previewLabel.textContent = "Tạm tính:";
+  const previewAmount = doc.createElement("strong");
+  previewRow.appendChild(previewLabel);
+  previewRow.appendChild(previewAmount);
+  form.appendChild(previewRow);
+
+  function updatePreview() {
+    const a = Number.parseInt(adultsInput.value, 10) || 0;
+    const c = Number.parseInt(childrenInput.value, 10) || 0;
+    const totalGuests = Math.max(0, a) + Math.max(0, c);
+    previewAmount.textContent = selectedUnitPrice > 0 && totalGuests > 0
+      ? formatChatPrice(totalGuests * selectedUnitPrice)
+      : "—";
+  }
+  updatePreview();
+
+  if (tourSelect) {
+    tourSelect.addEventListener("change", () => {
+      const chosen = availableTours.find((t) => String(t.id) === tourSelect.value);
+      selectedTourId = chosen ? String(chosen.id) : "";
+      selectedUnitPrice = chosen ? Number(chosen.price || 0) : 0;
+      currentDepartures = chosen && Array.isArray(chosen.departures) ? chosen.departures : [];
+      populateDepartures(currentDepartures, "");
+      updatePreview();
+    });
+  }
+  adultsInput.addEventListener("input", updatePreview);
+  childrenInput.addEventListener("input", updatePreview);
+
+  const errEl = doc.createElement("p");
+  errEl.className = "chat-booking-error";
+  errEl.setAttribute("role", "alert");
+  form.appendChild(errEl);
+
+  const btnRow = doc.createElement("div");
+  btnRow.className = "chat-confirm-actions";
+
+  const submitBtn = doc.createElement("button");
+  submitBtn.type = "submit";
+  submitBtn.className = "chat-confirm-submit";
+  submitBtn.textContent = "Tiếp tục xác nhận";
+
+  const cancelBtn = doc.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "chat-confirm-cancel";
+  cancelBtn.textContent = "Hủy";
+
+  btnRow.appendChild(submitBtn);
+  btnRow.appendChild(cancelBtn);
+  form.appendChild(btnRow);
+
+  function setFormDisabled(disabled) {
+    [tourSelect, daySelect, adultsInput, childrenInput, nameInput, phoneInput, submitBtn, cancelBtn].forEach((el) => {
+      if (el) el.disabled = disabled;
+    });
+  }
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    errEl.textContent = "";
+    const tid = tourSelect ? tourSelect.value : selectedTourId;
+    const dayVal = daySelect.value;
+    const adultsVal = Number.parseInt(adultsInput.value, 10);
+    const childrenVal = Number.parseInt(childrenInput.value, 10);
+    const nameVal = nameInput.value.trim();
+    const phoneVal = phoneInput.value.trim();
+
+    if (!tid) {
+      errEl.textContent = "Vui lòng chọn tour muốn đặt.";
+      return;
+    }
+    if (!dayVal) {
+      errEl.textContent = "Vui lòng chọn ngày khởi hành.";
+      return;
+    }
+    if (!Number.isInteger(adultsVal) || adultsVal < 1 || adultsVal > 100) {
+      errEl.textContent = "Số người lớn phải từ 1 đến 100.";
+      return;
+    }
+    if (!Number.isInteger(childrenVal) || childrenVal < 0 || childrenVal > 99) {
+      errEl.textContent = "Số trẻ em phải từ 0 đến 99.";
+      return;
+    }
+    const chosenDep = currentDepartures.find((d) => String(d.day) === dayVal);
+    if (chosenDep && Number.isFinite(Number(chosenDep.remaining)) && adultsVal + childrenVal > Number(chosenDep.remaining)) {
+      errEl.textContent = `Ngày ${formatChatDate(dayVal)} chỉ còn ${chosenDep.remaining} chỗ (bạn đang chọn ${adultsVal + childrenVal} khách).`;
+      return;
+    }
+    if (nameVal.length < 2) {
+      errEl.textContent = "Vui lòng nhập họ tên người đại diện.";
+      return;
+    }
+    if (!/^(\+?84|0)[0-9 .\-]{8,14}$/.test(phoneVal)) {
+      errEl.textContent = "Số điện thoại chưa hợp lệ (ví dụ: 0912345678).";
+      return;
+    }
+
+    if (typeof handlers.onSubmitBookingForm === "function") {
+      setFormDisabled(true);
+      submitBtn.textContent = "Đang kiểm tra...";
+      handlers.onSubmitBookingForm(
+        {
+          tourId: tid,
+          day: dayVal,
+          adults: adultsVal,
+          children: childrenVal,
+          name: nameVal,
+          phone: phoneVal,
+        },
+        () => {
+          setFormDisabled(false);
+          submitBtn.textContent = "Tiếp tục xác nhận";
+        },
+        () => {
+          submitBtn.textContent = "Đã gửi thông tin";
+        },
+      );
+    }
+  });
+
+  if (typeof handlers.onCancelBooking === "function") {
+    cancelBtn.addEventListener("click", () => {
+      setFormDisabled(true);
+      handlers.onCancelBooking(submitBtn, cancelBtn);
+    });
+  }
+
+  return form;
+}
+
 function createBookingConfirmElement(doc, draft, handlers = {}) {
   const card = doc.createElement("section");
   card.className = "chat-confirm-card";
@@ -194,6 +469,13 @@ function createChatMessageElement(
 
   if (role !== "user" && bookingDraft && bookingDraft.ready === true) {
     item.appendChild(createBookingConfirmElement(doc, bookingDraft, handlers));
+  } else if (
+    role !== "user" &&
+    bookingDraft &&
+    bookingDraft.ready === false &&
+    (bookingDraft.tourId || (Array.isArray(bookingDraft.availableTours) && bookingDraft.availableTours.length > 0))
+  ) {
+    item.appendChild(createBookingFormElement(doc, bookingDraft, handlers));
   }
 
   if (role !== "user" && typeof receiptId === "string" && receiptId) {
@@ -531,6 +813,23 @@ function initMingoChatbot() {
     });
   }
 
+  async function handleSubmitBookingForm(filledDraft, onRecover, onDone) {
+    if (state.busy) {
+      if (typeof onRecover === "function") onRecover();
+      return;
+    }
+    state.bookingDraft = { ...filledDraft };
+    const summaryText =
+      `Điền phiếu đặt tour: ngày ${formatChatDate(filledDraft.day)}, ` +
+      `${filledDraft.adults} người lớn, ${filledDraft.children} trẻ em · ${filledDraft.name} (${filledDraft.phone})`;
+    const ok = await sendPrompt(summaryText);
+    if (ok) {
+      if (typeof onDone === "function") onDone();
+    } else if (typeof onRecover === "function") {
+      onRecover();
+    }
+  }
+
   function appendMessage(payload) {
     const node = createChatMessageElement(doc, payload, {
       onQuickReply: (prompt) => {
@@ -541,6 +840,7 @@ function initMingoChatbot() {
         state.bookingDraft = { ...currentCustomerPrefill(), tourId: String(tour.id) };
         sendPrompt(`Đặt tour ${tour.title}`);
       },
+      onSubmitBookingForm: handleSubmitBookingForm,
       onConfirmBooking: handleConfirmBooking,
       onCancelBooking: handleCancelBooking,
       onNavigate: handleNavigate,
@@ -566,13 +866,13 @@ function initMingoChatbot() {
   }
 
   async function sendPrompt(rawText) {
-    if (state.busy) return;
+    if (state.busy) return false;
     errorEl.textContent = "";
     const checked = validateChatMessage(rawText);
     if (!checked.ok) {
       errorEl.textContent = checked.error;
       input.focus();
-      return;
+      return false;
     }
 
     const message = checked.text;
@@ -587,6 +887,7 @@ function initMingoChatbot() {
     typingEl.hidden = false;
     scrollBottom();
 
+    let ok = false;
     try {
       const data = await requestChatApi(fetch, message, historySnapshot, draftPayload);
       state.history.push({ role: "user", text: message });
@@ -612,6 +913,7 @@ function initMingoChatbot() {
         suggestions: Array.isArray(data.suggestions) ? data.suggestions : [],
         bookingDraft: data.bookingDraft || null,
       });
+      ok = true;
     } catch (error) {
       appendMessage({
         role: "assistant",
@@ -626,6 +928,7 @@ function initMingoChatbot() {
       typingEl.hidden = true;
       if (state.open) input.focus();
     }
+    return ok;
   }
 
   toggleBtn.addEventListener("click", () => setOpen(!state.open));
