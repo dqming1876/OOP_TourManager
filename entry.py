@@ -32,17 +32,20 @@ class D1Database:
 
     async def all(self, sql, *values):
         result = await self.prepare(sql, values).all()
-        return result["results"]
+        data = result.to_py() if isinstance(result, JsProxy) else result
+        return data["results"]
 
     async def execute(self, sql, *values):
         # D1 meta.changes includes trigger writes; count only the target rows.
         result = await self.prepare(sql.rstrip().rstrip(";") + " RETURNING 1 AS changed", values).all()
-        return len(result["results"])
+        data = result.to_py() if isinstance(result, JsProxy) else result
+        return len(data["results"])
 
     async def batch(self, statements):
         queries = [self.prepare(sql, values) for sql, values in statements]
         result = await self.binding.batch(queries)
-        return [item["results"] for item in result]
+        items = result.to_py() if isinstance(result, JsProxy) else result
+        return [item["results"] for item in items]
 
 
 class WorkerRequest(Request):
@@ -76,10 +79,14 @@ async def worker_http_post(url, headers, payload, timeout):
     abort_signal = getattr(js, "AbortSignal", None)
     if abort_signal is not None and hasattr(abort_signal, "timeout"):
         options["signal"] = abort_signal.timeout(int(timeout * 1000))
-    reply = await js.fetch(url, to_js(options, dict_converter=Object.fromEntries))
-    if not reply.ok:
-        raise OSError(f"HTTP {reply.status}")
-    parsed = json.loads(await reply.text())
+    try:
+        reply = await js.fetch(url, to_js(options, dict_converter=Object.fromEntries))
+        if not reply.ok:
+            raise OSError(f"HTTP {reply.status}")
+        raw = await reply.text()
+    except Exception as exc:
+        raise OSError(str(exc)) from exc
+    parsed = json.loads(raw)
     if not isinstance(parsed, dict):
         raise ValueError("Invalid JSON object from LLM endpoint")
     return parsed
