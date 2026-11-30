@@ -372,6 +372,23 @@ class ChatbotHttpIntegrationTests(IsolatedAsyncioTestCase):
         self.assertFalse(b_gen["bookingDraft"]["ready"])
         self.assertTrue(any(t["id"] == "dalat" for t in b_gen["bookingDraft"]["availableTours"]))
 
+        # Turn 1c: Booking request with region + price range filters availableTours
+        r_filtered = await api(worker, "/api/chat", {
+            "message": "Mình muốn đặt tour đi miền trung khoảng giá từ 2 triệu đến 3 triệu",
+        })
+        self.assertEqual(r_filtered.status, 200)
+        b_filt = json.loads(r_filtered.body)
+        self.assertEqual([t["id"] for t in b_filt["bookingDraft"]["availableTours"]], ["dalat"])
+        self.assertIn("Miền Trung", b_filt["reply"])
+
+        r_empty_filter = await api(worker, "/api/chat", {
+            "message": "Mình muốn đặt tour đi miền bắc khoảng giá từ 1 triệu đến 2 triệu",
+        })
+        self.assertEqual(r_empty_filter.status, 200)
+        b_empty = json.loads(r_empty_filter.body)
+        self.assertNotIn("bookingDraft", b_empty)
+        self.assertIn("chưa có tour còn chỗ", b_empty["reply"])
+
         # Turn 2: User provides date + adults + children (too many seats: 5 > 4 remaining)
         r_over = await api(worker, "/api/chat", {
             "message": "Ngày 08/03/2028 cho 4 người lớn 2 trẻ em, tên Nguyễn An, SĐT 0912345678",

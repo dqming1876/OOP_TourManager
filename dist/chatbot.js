@@ -623,12 +623,20 @@ function initMingoChatbot() {
   resetBtn.textContent = "Làm mới";
   resetBtn.setAttribute("aria-label", "Làm mới cuộc trò chuyện");
 
+  const expandBtn = doc.createElement("button");
+  expandBtn.type = "button";
+  expandBtn.className = "chat-header-btn";
+  expandBtn.textContent = "Phóng to";
+  expandBtn.setAttribute("aria-label", "Phóng to hoặc thu nhỏ hộp thoại");
+  expandBtn.setAttribute("aria-pressed", "false");
+
   const closeBtn = doc.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "chat-header-btn chat-close-btn";
   closeBtn.textContent = "×";
   closeBtn.setAttribute("aria-label", "Đóng hộp thoại tư vấn");
 
+  actionsWrap.appendChild(expandBtn);
   actionsWrap.appendChild(resetBtn);
   actionsWrap.appendChild(closeBtn);
   header.appendChild(titleWrap);
@@ -933,6 +941,12 @@ function initMingoChatbot() {
 
   toggleBtn.addEventListener("click", () => setOpen(!state.open));
   closeBtn.addEventListener("click", () => setOpen(false));
+  expandBtn.addEventListener("click", () => {
+    const expanded = panel.classList.toggle("chat-panel--expanded");
+    expandBtn.textContent = expanded ? "Thu nhỏ" : "Phóng to";
+    expandBtn.setAttribute("aria-pressed", String(expanded));
+    scrollBottom();
+  });
   resetBtn.addEventListener("click", () => {
     if (!state.busy) renderWelcome();
   });

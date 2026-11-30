@@ -1452,10 +1452,10 @@ form[data-validated] .stepper input[type="number"] {
 }
 .chat-toggle:hover { background: #193129; transform: translateY(-1px); }
 .chat-panel {
-  width: 370px;
+  width: min(560px, calc(100vw - 32px));
   max-width: calc(100vw - 24px);
-  height: 520px;
-  max-height: calc(100vh - 96px);
+  height: min(720px, calc(100vh - 96px));
+  max-height: calc(100vh - 88px);
   background: var(--paper);
   border: 1px solid #c9cec1;
   border-radius: 10px;
@@ -1463,6 +1463,12 @@ form[data-validated] .stepper input[type="number"] {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  transition: width .18s ease, height .18s ease;
+}
+.chat-panel--expanded {
+  width: min(780px, calc(100vw - 32px));
+  height: min(860px, calc(100vh - 72px));
+  max-height: calc(100vh - 72px);
 }
 .chat-header {
   background: var(--ink);

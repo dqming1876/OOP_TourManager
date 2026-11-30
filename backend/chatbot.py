@@ -848,10 +848,12 @@ class RuleBasedTourResponder(ChatResponder):
                 name = candidate
 
         if tour is None:
+            scored = self._matching_raw_tours(query, context)
             open_tour_options: list[tuple[str, str, int, tuple[tuple[str, int], ...]]] = []
-            for t in context.tours:
-                if t.get("hidden"):
-                    continue
+            for _score, t in sorted(
+                scored,
+                key=lambda item: (-item[0], effective_price(item[1]), str(item[1].get("id", ""))),
+            ):
                 t_deps = open_departures(t, context.today)
                 if not t_deps:
                     continue
@@ -861,16 +863,39 @@ class RuleBasedTourResponder(ChatResponder):
                     effective_price(t),
                     tuple((str(d["day"]), int(d["remaining"])) for d in t_deps),
                 ))
+
+            criteria = self._describe_criteria(query)
+            if not open_tour_options:
+                reason = (
+                    f"Hiện chưa có tour còn chỗ khớp tiêu chí ({criteria}) để đặt."
+                    if criteria
+                    else "Hiện chưa có tour nào mở đợt khởi hành còn chỗ để đặt."
+                )
+                return ChatResponseDTO(
+                    reply=reason + " Bạn thử nới rộng khoảng giá, số ngày hoặc chọn miền khác nhé!",
+                    tours=(),
+                    suggestions=(
+                        "Đặt tour giúp mình",
+                        "Lịch khởi hành còn chỗ sắp tới",
+                        "Tour miền Trung dưới 5 triệu 3 ngày",
+                    ),
+                    source="rule_based",
+                )
+
             draft = BookingDraftDTO(
                 adults=adults, children=children, name=name, phone=phone,
                 ready=False, missing=("tourId",),
                 available_tours=tuple(open_tour_options),
             )
+            reply_msg = (
+                f"Mình đã lọc các tour khớp tiêu chí ({criteria}) vào phiếu đặt tour bên dưới. "
+                "Bạn chọn tour, ngày khởi hành và điền thông tin khách rồi bấm \"Tiếp tục xác nhận\" nhé!"
+                if criteria
+                else "Mình đã mở phiếu đặt tour bên dưới. Bạn chọn tour, ngày khởi hành "
+                "và điền thông tin khách rồi bấm \"Tiếp tục xác nhận\" nhé!"
+            )
             return ChatResponseDTO(
-                reply=(
-                    "Mình đã mở phiếu đặt tour bên dưới. Bạn chọn tour, ngày khởi hành "
-                    "và điền thông tin khách rồi bấm \"Tiếp tục xác nhận\" nhé!"
-                ),
+                reply=reply_msg,
                 tours=(),
                 suggestions=(),
                 source="rule_based",
