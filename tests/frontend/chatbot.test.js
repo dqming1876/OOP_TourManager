@@ -146,12 +146,24 @@ test('Renders messages, tour cards, detail links, and quick replies safely witho
   links[0].click();
   assert.deepEqual(navigated, [maliciousId]);
 
-  // Verify quick reply buttons work and render literal text.
+  // Verify quick reply chips are not rendered and destination images are sanitized.
   const quickBtns = msgNode.findAll((n) => n.className === 'chat-quick-btn');
-  assert.equal(quickBtns.length, 2);
-  assert.equal(quickBtns[0].textContent, '<b>Gợi ý 1</b>');
-  quickBtns[0].click();
-  assert.deepEqual(clickedQuick, ['<b>Gợi ý 1</b>']);
+  assert.equal(quickBtns.length, 0);
+
+  const destMsg = ctx.createChatMessageElement(
+    doc,
+    {
+      role: 'assistant',
+      text: 'Thông tin Đà Nẵng',
+      destinations: [
+        { name: 'Phố cổ Hội An', kind: 'attractions', province: 'Đà Nẵng', description: 'Di sản văn hóa', imageUrl: '/images/hoi-an-ancient-town.jpg' },
+        { name: 'Mì Quảng', kind: 'specialties', province: 'Đà Nẵng', description: 'Đặc sản', imageUrl: 'javascript:alert(1)' },
+      ],
+    },
+  );
+  const imgs = destMsg.findAll((n) => n.className === 'chat-dest-img');
+  assert.equal(imgs.length, 1);
+  assert.equal(imgs[0].getAttribute('src'), '/images/hoi-an-ancient-town.jpg');
 });
 
 test('requestChatApi handles success, API error, and network failure', async () => {

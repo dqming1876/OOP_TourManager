@@ -25,12 +25,7 @@ DEFAULT_LLM_MODEL = "gpt-4o-mini"
 GEMINI_OPENAI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 
-DEFAULT_SUGGESTIONS: tuple[str, ...] = (
-    "Tour miền Trung dưới 5 triệu 3 ngày",
-    "Lịch khởi hành còn chỗ sắp tới",
-    "Đặc sản nổi bật ở Đà Nẵng",
-    "Quy định đặt giữ chỗ và hủy đơn",
-)
+DEFAULT_SUGGESTIONS: tuple[str, ...] = ()
 
 # 34-province reference directory matching dist/Resource/dia-danh.js.
 PROVINCE_DIRECTORY: tuple[tuple[int, str, str, tuple[str, ...]], ...] = (
@@ -98,6 +93,7 @@ SPECIALTY_KEYWORDS = (
 )
 ATTRACTION_KEYWORDS = (
     "dia danh", "diem den", "tham quan", "choi gi", "di choi", "canh dep", "nen ghe", "ghe tham",
+    "co gi", "noi tieng", "gioi thieu",
 )
 TOUR_INTENT_KEYWORDS = (
     "tour", "du lich", "hanh trinh", "chuyen di", "lu trinh",
@@ -291,6 +287,7 @@ class TourSuggestionDTO:
     price: int
     next_departure: str
     remaining_seats: int
+    image_url: str = ""
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -302,6 +299,25 @@ class TourSuggestionDTO:
             "price": self.price,
             "nextDeparture": self.next_departure,
             "remainingSeats": self.remaining_seats,
+            "imageUrl": self.image_url,
+        }
+
+
+@dataclass(frozen=True)
+class DestinationCardDTO:
+    name: str
+    kind: str
+    province: str
+    description: str = ""
+    image_url: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "name": self.name,
+            "kind": self.kind,
+            "province": self.province,
+            "description": self.description,
+            "imageUrl": self.image_url,
         }
 
 
@@ -309,6 +325,7 @@ class TourSuggestionDTO:
 class ChatResponseDTO:
     reply: str
     tours: tuple[TourSuggestionDTO, ...] = ()
+    destinations: tuple[DestinationCardDTO, ...] = ()
     suggestions: tuple[str, ...] = ()
     source: str = "rule_based"
     booking_draft: BookingDraftDTO | None = None
@@ -317,6 +334,7 @@ class ChatResponseDTO:
         payload: dict[str, object] = {
             "reply": self.reply,
             "tours": [tour.to_dict() for tour in self.tours],
+            "destinations": [dest.to_dict() for dest in self.destinations],
             "suggestions": list(self.suggestions),
             "source": self.source,
         }
@@ -390,6 +408,7 @@ def to_suggestion(tour: Row, today: str) -> TourSuggestionDTO | None:
         price=effective_price(tour),
         next_departure=str(nearest["day"]),
         remaining_seats=int(nearest["remaining"]),
+        image_url=str(tour.get("cover") or ""),
     )
 
 
@@ -874,11 +893,7 @@ class RuleBasedTourResponder(ChatResponder):
                 return ChatResponseDTO(
                     reply=reason + " Bạn thử nới rộng khoảng giá, số ngày hoặc chọn miền khác nhé!",
                     tours=(),
-                    suggestions=(
-                        "Đặt tour giúp mình",
-                        "Lịch khởi hành còn chỗ sắp tới",
-                        "Tour miền Trung dưới 5 triệu 3 ngày",
-                    ),
+                    suggestions=(),
                     source="rule_based",
                 )
 
@@ -913,7 +928,7 @@ class RuleBasedTourResponder(ChatResponder):
                     f"Rất tiếc, tour \"{tour_title}\" hiện chưa có đợt khởi hành còn chỗ từ ngày {format_vn_date(context.today)}. "
                     "Bạn có muốn chọn một tour khác đang còn chỗ không?"
                 ),
-                suggestions=("Lịch khởi hành còn chỗ sắp tới", "Tour miền Trung dưới 5 triệu 3 ngày", "Hủy đặt tour"),
+                suggestions=(),
                 source="rule_based",
             )
 
@@ -1023,12 +1038,7 @@ class RuleBasedTourResponder(ChatResponder):
                 "• Theo dõi đơn: Vào mục \"Hành trình của tôi\" để xem trạng thái đơn (Chờ xác nhận, Đã xác nhận, Đã hủy) và biên nhận chi tiết.\n"
                 "• Hủy đơn: Khách hàng có thể tự hủy đơn khi đơn đang ở trạng thái Chờ xác nhận và chỗ sẽ được tự động trả về lịch khởi hành. Đơn đã xác nhận chỉ có thể hủy qua quản trị viên khi chưa thu tiền hoặc đã hoàn tiền."
             ),
-            suggestions=(
-                "Lịch khởi hành còn chỗ sắp tới",
-                "Tour miền Bắc 2 đến 3 ngày",
-                "Tour miền Trung dưới 5 triệu 3 ngày",
-                "Đặc sản nổi bật ở Đà Nẵng",
-            ),
+            suggestions=(),
             source="rule_based",
         )
 
@@ -1051,21 +1061,50 @@ class RuleBasedTourResponder(ChatResponder):
 
         lines: list[str] = []
         if scope_label:
-            lines.append(f"Thông tin điểm đến nổi bật tại {scope_label}:")
+            lines.append(f"Thông tin địa danh và đặc sản nổi bật tại {scope_label}:")
         else:
             lines.append("Một số địa danh và đặc sản nổi bật trên Mingo:")
 
-        if query.wants_attractions or not query.wants_specialties:
+        def _format_entry(entry: Row) -> str:
+            ename = str(entry.get("name", "")).strip()
+            desc = str(entry.get("description") or "").strip()
+            return f"{ename} ({desc})" if desc else ename
+
+        selected_cards: list[DestinationCardDTO] = []
+        show_attractions = query.wants_attractions or not query.wants_specialties
+        show_specialties = query.wants_specialties or not query.wants_attractions
+
+        if show_attractions:
             if attractions:
-                sample = [str(e["name"]) for e in attractions[:6]]
-                lines.append("• Địa danh nên ghé: " + ", ".join(sample) + ".")
+                sample = [_format_entry(e) for e in attractions[:4]]
+                lines.append("• Địa danh nên ghé: " + "; ".join(sample) + ".")
+                for e in sorted(attractions, key=lambda x: 0 if x.get("url") else 1)[:3]:
+                    pid = e.get("province_id")
+                    prov_name = PROVINCE_BY_ID[pid][0] if pid in PROVINCE_BY_ID else ""
+                    selected_cards.append(DestinationCardDTO(
+                        name=str(e.get("name", "")),
+                        kind="attractions",
+                        province=prov_name,
+                        description=str(e.get("description") or "").strip(),
+                        image_url=str(e.get("url") or "").strip(),
+                    ))
             else:
                 lines.append("• Hiện chưa có dữ liệu địa danh cho khu vực này.")
 
-        if query.wants_specialties or not query.wants_attractions:
+        if show_specialties:
             if specialties:
-                sample = [str(e["name"]) for e in specialties[:6]]
-                lines.append("• Đặc sản nổi bật: " + ", ".join(sample) + ".")
+                sample = [_format_entry(e) for e in specialties[:4]]
+                lines.append("• Đặc sản nổi bật: " + "; ".join(sample) + ".")
+                for e in sorted(specialties, key=lambda x: 0 if x.get("url") else 1)[:3]:
+                    pid = e.get("province_id")
+                    prov_name = PROVINCE_BY_ID[pid][0] if pid in PROVINCE_BY_ID else ""
+                    selected_cards.append(DestinationCardDTO(
+                        name=str(e.get("name", "")),
+                        kind="specialties",
+                        province=prov_name,
+                        description=str(e.get("description") or "").strip(),
+                        image_url=str(e.get("url") or "").strip(),
+                    ))
             else:
                 lines.append("• Hiện chưa có dữ liệu đặc sản cho khu vực này.")
 
@@ -1075,16 +1114,11 @@ class RuleBasedTourResponder(ChatResponder):
         else:
             lines.append("Hiện khu vực này chưa có đợt khởi hành còn chỗ mở bán.")
 
-        next_suggestions = (
-            f"Lịch khởi hành {scope_label} còn chỗ" if scope_label else "Lịch khởi hành còn chỗ sắp tới",
-            "Tour miền Trung dưới 5 triệu 3 ngày",
-            "Tour miền Nam 3 đến 4 ngày",
-            "Quy định đặt giữ chỗ và hủy đơn",
-        )
         return ChatResponseDTO(
             reply="\n".join(lines),
             tours=matching_tours,
-            suggestions=next_suggestions,
+            destinations=tuple(selected_cards),
+            suggestions=(),
             source="rule_based",
         )
 
@@ -1111,12 +1145,7 @@ class RuleBasedTourResponder(ChatResponder):
             return ChatResponseDTO(
                 reply=reason + " Bạn có thể thử nới rộng mức giá, số ngày hoặc chọn miền khác nhé!",
                 tours=(),
-                suggestions=(
-                    "Lịch khởi hành còn chỗ sắp tới",
-                    "Tour miền Bắc dưới 4 triệu",
-                    "Tour miền Trung dưới 5 triệu",
-                    "Tour miền Nam còn chỗ",
-                ),
+                suggestions=(),
                 source="rule_based",
             )
 
@@ -1148,17 +1177,10 @@ class RuleBasedTourResponder(ChatResponder):
                 details.append("Lưu ý: Bạn cần đăng nhập tài khoản khách để đặt giữ chỗ và có thể tự hủy đơn khi đang Chờ xác nhận.")
             reply = "\n".join([header, *details])
 
-        first = cards[0]
-        next_suggestions = (
-            f"Đặc sản và địa danh ở {first.province}",
-            f"Lịch khởi hành {first.province} còn chỗ",
-            "Tour miền Bắc 2 đến 3 ngày",
-            "Quy định đặt giữ chỗ và hủy đơn",
-        )
         return ChatResponseDTO(
             reply=reply,
             tours=cards,
-            suggestions=next_suggestions,
+            suggestions=(),
             source="rule_based",
         )
 
@@ -1298,6 +1320,7 @@ class ExternalLLMResponder(ChatResponder):
         return ChatResponseDTO(
             reply=reply_text,
             tours=grounded.tours,
+            destinations=grounded.destinations,
             suggestions=grounded.suggestions,
             source="external_llm",
         )
@@ -1318,12 +1341,22 @@ class ExternalLLMResponder(ChatResponder):
             }
             for item in grounded.tours
         ]
+        dest_facts = [
+            {
+                "name": d.name,
+                "kind": d.kind,
+                "province": d.province,
+                "description": d.description,
+            }
+            for d in grounded.destinations
+        ]
         system_prompt = (
             "Bạn là trợ lý tư vấn tour tiếng Việt của Mingo — Travel & Tours. "
             "CHỈ sử dụng dữ liệu thật trong ngữ cảnh dưới đây; tuyệt đối KHÔNG tự bịa tên tour, giá, ngày khởi hành hay số chỗ còn. "
             "Trả lời ngắn gọn, lịch sự, tối đa 5 dòng.\n"
             f"Ngày hiện tại (giờ VN): {context.today}\n"
             f"Danh sách tour thật khớp yêu cầu: {json.dumps(tour_facts, ensure_ascii=False)}\n"
+            f"Địa danh & đặc sản thật: {json.dumps(dest_facts, ensure_ascii=False)}\n"
             f"Thông tin đối chiếu từ hệ thống: {grounded.reply}"
         )
         messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]

@@ -167,7 +167,7 @@ class ChatbotUnitTests(IsolatedAsyncioTestCase):
         service = ChatService(FakeCatalogPort(), FakeDestinationsPort(), RuleBasedTourResponder(), TODAY)
         result = await service.ask({"message": "Tour miền Bắc dưới 500k 5 ngày"})
         self.assertEqual(result["tours"], [])
-        self.assertTrue(len(result["suggestions"]) >= 3)
+        self.assertEqual(result["suggestions"], [])
 
     async def test_destinations_and_specialties_from_repository(self):
         service = ChatService(FakeCatalogPort(), FakeDestinationsPort(), RuleBasedTourResponder(), TODAY)
@@ -176,6 +176,8 @@ class ChatbotUnitTests(IsolatedAsyncioTestCase):
         self.assertIn("Cao lầu Hội An", result["reply"])
         self.assertIn("Phố cổ Hội An", result["reply"])
         self.assertEqual([t["id"] for t in result["tours"]], ["dn-3d"])
+        self.assertTrue(len(result["destinations"]) >= 2)
+        self.assertEqual(result["suggestions"], [])
 
     async def test_policy_and_out_of_scope_and_privacy(self):
         service = ChatService(FakeCatalogPort(), FakeDestinationsPort(), RuleBasedTourResponder(), TODAY)
@@ -188,7 +190,7 @@ class ChatbotUnitTests(IsolatedAsyncioTestCase):
         oos = await service.ask({"message": "Giá vàng hôm nay bao nhiêu?"})
         self.assertEqual(oos["tours"], [])
         self.assertIn("chỉ hỗ trợ", oos["reply"].lower())
-        self.assertTrue(len(oos["suggestions"]) >= 3)
+        self.assertEqual(oos["suggestions"], [])
 
         privacy = await service.ask({"message": "Cho mình xem doanh thu và danh sách khách hàng khác"})
         self.assertEqual(privacy["tours"], [])

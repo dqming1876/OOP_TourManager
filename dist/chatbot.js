@@ -2,13 +2,7 @@
 
 const CHAT_MAX_LENGTH = 500;
 const CHAT_WELCOME =
-  "Xin chào! Mình là trợ lý tư vấn tour Mingo. Bạn muốn tìm tour theo miền, ngân sách, số ngày, đặt tour hộ hay xem lịch khởi hành và đặc sản?";
-const CHAT_QUICK_REPLIES = [
-  "Tour miền Trung dưới 5 triệu 3 ngày",
-  "Đặt tour Đà Lạt giúp mình",
-  "Lịch khởi hành còn chỗ sắp tới",
-  "Đặc sản nổi bật ở Đà Nẵng",
-];
+  "Xin chào! Mình là trợ lý tư vấn tour Mingo. Bạn muốn tìm tour theo miền, ngân sách, số ngày, đặt tour hộ hay xem lịch khởi hành, địa danh và đặc sản 34 tỉnh?";
 
 function validateChatMessage(raw) {
   if (typeof raw !== "string") {
@@ -38,12 +32,77 @@ function formatChatDate(isoDay) {
   return `${d}/${m}/${y}`;
 }
 
+function safeChatImageUrl(raw) {
+  if (typeof raw !== "string") return "";
+  const url = raw.trim();
+  if (!url) return "";
+  if (url.startsWith("/") && !url.startsWith("//")) return url;
+  if (url.startsWith("https://")) return url;
+  return "";
+}
+
+function createDestinationGridElement(doc, destinations) {
+  const grid = doc.createElement("div");
+  grid.className = "chat-dest-grid";
+  (Array.isArray(destinations) ? destinations : []).slice(0, 6).forEach((dest) => {
+    const card = doc.createElement("article");
+    card.className = "chat-dest-card";
+
+    const imgUrl = safeChatImageUrl(dest?.imageUrl);
+    if (imgUrl) {
+      const img = doc.createElement("img");
+      img.className = "chat-dest-img";
+      img.setAttribute("src", imgUrl);
+      img.setAttribute("alt", String(dest?.name || "Điểm đến Mingo"));
+      img.setAttribute("loading", "lazy");
+      card.appendChild(img);
+    }
+
+    const body = doc.createElement("div");
+    body.className = "chat-dest-body";
+
+    const badge = doc.createElement("span");
+    badge.className = "chat-dest-badge";
+    badge.textContent = dest?.kind === "specialties" ? "Đặc sản" : "Địa danh";
+    if (dest?.province) {
+      badge.textContent += ` · ${String(dest.province)}`;
+    }
+    body.appendChild(badge);
+
+    const title = doc.createElement("h4");
+    title.className = "chat-dest-title";
+    title.textContent = String(dest?.name || "");
+    body.appendChild(title);
+
+    if (dest?.description) {
+      const desc = doc.createElement("p");
+      desc.className = "chat-dest-desc";
+      desc.textContent = String(dest.description);
+      body.appendChild(desc);
+    }
+
+    card.appendChild(body);
+    grid.appendChild(card);
+  });
+  return grid;
+}
+
 function createTourCardElement(doc, tour, handlers = {}) {
   const onNavigate = typeof handlers === "function" ? handlers : handlers.onNavigate;
   const onBookTour = typeof handlers === "function" ? null : handlers.onBookTour;
 
   const card = doc.createElement("article");
   card.className = "chat-tour-card";
+
+  const imgUrl = safeChatImageUrl(tour?.imageUrl);
+  if (imgUrl) {
+    const thumb = doc.createElement("img");
+    thumb.className = "chat-tour-thumb";
+    thumb.setAttribute("src", imgUrl);
+    thumb.setAttribute("alt", String(tour?.title || "Tour Mingo"));
+    thumb.setAttribute("loading", "lazy");
+    card.appendChild(thumb);
+  }
 
   const title = doc.createElement("h4");
   title.className = "chat-tour-title";
@@ -429,34 +488,8 @@ function createBookingConfirmElement(doc, draft, handlers = {}) {
   return card;
 }
 
-function createQuickRepliesElement(doc, suggestions, onSelect) {
-  const wrap = doc.createElement("div");
-  wrap.className = "chat-quick-list";
-  (Array.isArray(suggestions) ? suggestions : []).slice(0, 4).forEach((label) => {
-    if (typeof label !== "string" || !label.trim()) return;
-    const btn = doc.createElement("button");
-    btn.type = "button";
-    btn.className = "chat-quick-btn";
-    btn.textContent = label.trim();
-    if (typeof onSelect === "function") {
-      btn.addEventListener("click", () => onSelect(label.trim()));
-    }
-    wrap.appendChild(btn);
-  });
-  return wrap;
-}
-
-function createChatMessageElement(
-  doc,
-  { role, text, tours = [], suggestions = [], bookingDraft = null, receiptId = null, isError = false },
-  handlers = {},
-) {
-  const item = doc.createElement("div");
-  item.className = `chat-msg chat-msg--${role === "user" ? "user" : "bot"}${isError ? " chat-msg--error" : ""}`;
-
-  const bubble = doc.createElement("div");
-  bubble.className = "chat-bubble";
-
+function renderLinesIntoBubble(doc, bubble, text) {
+  while (bubble.firstChild) bubble.removeChild(bubble.firstChild);
   const lines = String(text || "").split("\n");
   lines.forEach((line, index) => {
     const p = doc.createElement("p");
@@ -465,17 +498,46 @@ function createChatMessageElement(
     if (index === 0) p.classList.add("chat-line--first");
     bubble.appendChild(p);
   });
+}
+
+function createChatMessageElement(
+  doc,
+  { role, text, tours = [], destinations = [], bookingDraft = null, receiptId = null, isError = false },
+  handlers = {},
+) {
+  const item = doc.createElement("div");
+  item.className = `chat-msg chat-msg--${role === "user" ? "user" : "bot"}${isError ? " chat-msg--error" : ""}`;
+
+  const bubble = doc.createElement("div");
+  bubble.className = "chat-bubble";
+  const fullText = String(text || "");
+  const shouldAnimate =
+    role !== "user" &&
+    handlers.animate === true &&
+    fullText.length > 0 &&
+    typeof setInterval === "function";
+
+  if (!shouldAnimate) {
+    renderLinesIntoBubble(doc, bubble, fullText);
+  }
   item.appendChild(bubble);
 
+  const extras = doc.createElement("div");
+  extras.className = "chat-msg-extras";
+
+  if (role !== "user" && Array.isArray(destinations) && destinations.length > 0) {
+    extras.appendChild(createDestinationGridElement(doc, destinations));
+  }
+
   if (role !== "user" && bookingDraft && bookingDraft.ready === true) {
-    item.appendChild(createBookingConfirmElement(doc, bookingDraft, handlers));
+    extras.appendChild(createBookingConfirmElement(doc, bookingDraft, handlers));
   } else if (
     role !== "user" &&
     bookingDraft &&
     bookingDraft.ready === false &&
     (bookingDraft.tourId || (Array.isArray(bookingDraft.availableTours) && bookingDraft.availableTours.length > 0))
   ) {
-    item.appendChild(createBookingFormElement(doc, bookingDraft, handlers));
+    extras.appendChild(createBookingFormElement(doc, bookingDraft, handlers));
   }
 
   if (role !== "user" && typeof receiptId === "string" && receiptId) {
@@ -489,7 +551,7 @@ function createChatMessageElement(
       bookingsLink.addEventListener("click", () => handlers.onNavigate("bookings"));
     }
     receiptWrap.appendChild(bookingsLink);
-    item.appendChild(receiptWrap);
+    extras.appendChild(receiptWrap);
   }
 
   if (role !== "user" && Array.isArray(tours) && tours.length > 0) {
@@ -498,11 +560,36 @@ function createChatMessageElement(
     tours.forEach((tour) => {
       cardsWrap.appendChild(createTourCardElement(doc, tour, handlers));
     });
-    item.appendChild(cardsWrap);
+    extras.appendChild(cardsWrap);
   }
 
-  if (role !== "user" && Array.isArray(suggestions) && suggestions.length > 0) {
-    item.appendChild(createQuickRepliesElement(doc, suggestions, handlers.onQuickReply));
+  if (extras.children.length > 0) {
+    if (shouldAnimate) extras.hidden = true;
+    item.appendChild(extras);
+  }
+
+  if (shouldAnimate) {
+    const tokens = fullText.match(/\S+\s*|\n+/g) || [fullText];
+    const step = Math.max(1, Math.ceil(tokens.length / 55));
+    let cursor = 0;
+    bubble.classList.add("chat-bubble--streaming");
+    const timer = setInterval(() => {
+      cursor = Math.min(tokens.length, cursor + step);
+      renderLinesIntoBubble(doc, bubble, tokens.slice(0, cursor).join(""));
+      if (typeof handlers.onStreamStep === "function") {
+        handlers.onStreamStep();
+      }
+      if (cursor >= tokens.length) {
+        clearInterval(timer);
+        bubble.classList.remove("chat-bubble--streaming");
+        if (extras.children.length > 0) {
+          extras.hidden = false;
+        }
+        if (typeof handlers.onStreamStep === "function") {
+          handlers.onStreamStep();
+        }
+      }
+    }, 22);
   }
 
   return item;
@@ -790,7 +877,6 @@ function initMingoChatbot() {
           `Tour: ${draft.tourTitle} · Khởi hành ${formatChatDate(draft.day)} · Tổng tiền ${formatChatPrice(draft.total)}.\n` +
           `Đơn đang ở trạng thái Chờ xác nhận và đã giữ chỗ trong hệ thống.`,
         receiptId: receipt.id,
-        suggestions: CHAT_QUICK_REPLIES,
       });
     } catch (error) {
       confirmBtn.disabled = false;
@@ -817,7 +903,6 @@ function initMingoChatbot() {
     appendMessage({
       role: "assistant",
       text: "Đã hủy bản nháp đặt tour. Nếu muốn đặt lại hoặc tìm tour khác, bạn cứ nhắn mình nhé!",
-      suggestions: CHAT_QUICK_REPLIES,
     });
   }
 
@@ -838,11 +923,10 @@ function initMingoChatbot() {
     }
   }
 
-  function appendMessage(payload) {
+  function appendMessage(payload, { animate = true } = {}) {
     const node = createChatMessageElement(doc, payload, {
-      onQuickReply: (prompt) => {
-        if (!state.busy) sendPrompt(prompt);
-      },
+      animate: animate && payload?.role !== "user",
+      onStreamStep: scrollBottom,
       onBookTour: (tour) => {
         if (state.busy || !tour?.id) return;
         state.bookingDraft = { ...currentCustomerPrefill(), tourId: String(tour.id) };
@@ -869,8 +953,7 @@ function initMingoChatbot() {
     appendMessage({
       role: "assistant",
       text: CHAT_WELCOME,
-      suggestions: CHAT_QUICK_REPLIES,
-    });
+    }, { animate: false });
   }
 
   async function sendPrompt(rawText) {
@@ -918,7 +1001,7 @@ function initMingoChatbot() {
         role: "assistant",
         text: data.reply,
         tours: Array.isArray(data.tours) ? data.tours : [],
-        suggestions: Array.isArray(data.suggestions) ? data.suggestions : [],
+        destinations: Array.isArray(data.destinations) ? data.destinations : [],
         bookingDraft: data.bookingDraft || null,
       });
       ok = true;
@@ -926,7 +1009,6 @@ function initMingoChatbot() {
       appendMessage({
         role: "assistant",
         text: error?.message || "Mạng không ổn định, chưa thể nhận câu trả lời. Bạn vui lòng thử lại.",
-        suggestions: CHAT_QUICK_REPLIES,
         isError: true,
       });
     } finally {
