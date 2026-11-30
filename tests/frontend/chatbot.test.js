@@ -178,3 +178,58 @@ test('requestChatApi handles success, API error, and network failure', async () 
     /offline/,
   );
 });
+
+test('Renders booking confirmation card safely (XSS-proof) and submits to /api/ops/bookings', async () => {
+  const ctx = loadContext();
+  const doc = createFakeDocument();
+  const confirmed = [];
+  const cancelled = [];
+
+  const draft = {
+    tourId: 'dalat',
+    tourTitle: '<script>alert(1)</script> Đà Lạt 3N2Đ',
+    day: '2028-03-08',
+    adults: 2,
+    children: 1,
+    name: '<img onerror=alert(1)> Nguyễn An',
+    phone: '0912345678',
+    unitPrice: 2890000,
+    total: 8670000,
+    ready: true,
+  };
+
+  const msgNode = ctx.createChatMessageElement(
+    doc,
+    { role: 'assistant', text: 'Vui lòng xác nhận đơn:', bookingDraft: draft },
+    {
+      onConfirmBooking: (d) => confirmed.push(d.tourId),
+      onCancelBooking: () => cancelled.push(true),
+    },
+  );
+
+  assert.equal(msgNode.findAll((n) => n.tagName === 'SCRIPT').length, 0);
+  const submitBtn = msgNode.findAll((n) => n.className === 'chat-confirm-submit')[0];
+  const cancelBtn = msgNode.findAll((n) => n.className === 'chat-confirm-cancel')[0];
+  assert.ok(submitBtn);
+  assert.ok(cancelBtn);
+  submitBtn.click();
+  cancelBtn.click();
+  assert.deepEqual(confirmed, ['dalat']);
+  assert.deepEqual(cancelled, [true]);
+
+  const sent = [];
+  const receipt = await ctx.confirmChatBookingApi(
+    async (url, opts) => {
+      sent.push({ url, body: JSON.parse(opts.body) });
+      return { ok: true, json: async () => ({ id: 'MGCHAT123' }) };
+    },
+    draft,
+    'req-chat-1',
+  );
+  assert.equal(receipt.id, 'MGCHAT123');
+  assert.equal(sent[0].url, '/api/ops/bookings');
+  assert.equal(sent[0].body.adults, 2);
+  assert.equal(sent[0].body.children, 1);
+  assert.equal(sent[0].body.expectedPrice, 2890000);
+  assert.equal(sent[0].body.requestId, 'req-chat-1');
+});

@@ -1519,6 +1519,18 @@ form[data-validated] .stepper input[type="number"] {
   border-top: 1px solid #eceee5;
 }
 .chat-tour-price { font-size: 12.5px; font-weight: 700; color: var(--orange); }
+.chat-tour-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.chat-tour-book {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: white;
+  background: var(--orange);
+  border: 0;
+  padding: 5px 9px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.chat-tour-book:hover { background: #8f3b23; }
 .chat-tour-link {
   font-size: 12px;
   font-weight: 600;
@@ -1529,6 +1541,62 @@ form[data-validated] .stepper input[type="number"] {
   white-space: nowrap;
 }
 .chat-tour-link:hover { background: var(--ink); color: white; border-color: var(--ink); }
+.chat-confirm-card {
+  width: 100%;
+  background: white;
+  border: 1.5px solid var(--ink);
+  border-radius: 8px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chat-confirm-heading {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: var(--orange);
+}
+.chat-confirm-list { margin: 0; display: flex; flex-direction: column; gap: 5px; }
+.chat-confirm-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.chat-confirm-row dt { color: #54645c; flex-shrink: 0; }
+.chat-confirm-row dd { margin: 0; font-weight: 600; color: var(--ink); text-align: right; word-break: break-word; }
+.chat-confirm-row--total {
+  border-top: 1px solid var(--line);
+  margin-top: 3px;
+  padding-top: 6px;
+}
+.chat-confirm-row--total dd { color: var(--orange); font-size: 13.5px; font-weight: 700; }
+.chat-confirm-actions { display: flex; gap: 8px; margin-top: 4px; }
+.chat-confirm-submit {
+  flex: 1;
+  background: var(--orange);
+  color: white;
+  border: 0;
+  border-radius: 5px;
+  padding: 9px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.chat-confirm-submit:hover:not(:disabled) { background: #8f3b23; }
+.chat-confirm-submit:disabled { opacity: 0.65; cursor: not-allowed; }
+.chat-confirm-cancel {
+  background: transparent;
+  color: var(--ink);
+  border: 1px solid #b8c2b7;
+  border-radius: 5px;
+  padding: 9px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.chat-confirm-cancel:disabled { opacity: 0.55; cursor: not-allowed; }
+.chat-receipt-actions { display: flex; }
 .chat-quick-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .chat-quick-btn {
   background: #edf1e7;

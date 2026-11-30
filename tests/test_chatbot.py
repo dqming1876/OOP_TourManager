@@ -19,7 +19,7 @@ from backend.chatbot import (
 from backend.domain import ValidationError
 from backend.pricing import PercentageDiscount
 from scripts.sqlite_worker import LocalWorker
-from tests.fixtures import ORIGIN, TODAY, api
+from tests.fixtures import GUEST, ORIGIN, TODAY, api, cookie
 
 
 FAKE_TOURS = [
@@ -340,3 +340,82 @@ class ChatbotHttpIntegrationTests(IsolatedAsyncioTestCase):
         self.assertEqual(r4.status, 200)
         # Ensure zero SQL queries ran on SQLite when using in-memory ports.
         self.assertEqual(worker.db.queries, [])
+
+    async def test_chat_booking_collection_confirmation_and_persistence(self):
+        worker = LocalWorker(
+            today=lambda: TODAY,
+            seed="""
+                INSERT INTO accounts (id,username,name,password_hash,salt)
+                VALUES ('axis5-guest','axis5_guest','Nguyễn An','fixture-only','fixture-only');
+                INSERT INTO departures(tour_id, day, capacity, reserved) VALUES
+                  ('dalat', '2028-03-08', 5, 1);
+            """,
+        )
+        self.addCleanup(worker.database.close)
+
+        # Turn 1: User asks chatbot to book Đà Lạt
+        r1 = await api(worker, "/api/chat", {"message": "Đặt tour Đà Lạt giúp mình"})
+        self.assertEqual(r1.status, 200)
+        b1 = json.loads(r1.body)
+        self.assertEqual(b1["bookingDraft"]["tourId"], "dalat")
+        self.assertFalse(b1["bookingDraft"]["ready"])
+        self.assertEqual(b1["bookingDraft"]["missing"], ["day", "adults", "name", "phone"])
+
+        # Turn 2: User provides date + adults + children (too many seats: 5 > 4 remaining)
+        r_over = await api(worker, "/api/chat", {
+            "message": "Ngày 08/03/2028 cho 4 người lớn 2 trẻ em, tên Nguyễn An, SĐT 0912345678",
+            "bookingDraft": {"tourId": "dalat"},
+        })
+        b_over = json.loads(r_over.body)
+        self.assertFalse(b_over["bookingDraft"]["ready"])
+        self.assertIn("chỉ còn 4 chỗ", b_over["reply"])
+
+        # Turn 3: Valid guest count -> ready for confirmation (NOT saved yet)
+        r2 = await api(worker, "/api/chat", {
+            "message": "Đổi thành 2 người lớn 1 trẻ em",
+            "bookingDraft": {
+                "tourId": "dalat",
+                "day": "2028-03-08",
+                "name": "Nguyễn An",
+                "phone": "0912345678",
+            },
+        })
+        self.assertEqual(r2.status, 200)
+        b2 = json.loads(r2.body)
+        draft = b2["bookingDraft"]
+        self.assertTrue(draft["ready"])
+        self.assertEqual(draft["adults"], 2)
+        self.assertEqual(draft["children"], 1)
+        self.assertEqual(draft["total"], 3 * 2_890_000)
+        self.assertEqual(worker.database.execute("SELECT count(*) FROM bookings").fetchone()[0], 0)
+
+        # Turn 4: User clicks "Xác nhận đặt tour" -> calls POST /api/ops/bookings
+        token = cookie(worker, GUEST)
+        confirm = await api(worker, "/api/ops/bookings", {
+            "tourId": draft["tourId"],
+            "day": draft["day"],
+            "adults": draft["adults"],
+            "children": draft["children"],
+            "name": draft["name"],
+            "phone": draft["phone"],
+            "expectedPrice": draft["unitPrice"],
+            "requestId": "chat-confirm-001",
+        }, token)
+        self.assertEqual(confirm.status, 201)
+        booking_id = json.loads(confirm.body)["id"]
+        self.assertTrue(booking_id.startswith("MG"))
+
+        # Verify persisted in bookings & seats reserved (1 + 3 = 4)
+        orders = json.loads((await api(worker, "/api/ops/bookings", token=token)).body)["bookings"]
+        self.assertEqual(len(orders), 1)
+        self.assertEqual(orders[0]["id"], booking_id)
+        self.assertEqual(orders[0]["adults"], 2)
+        self.assertEqual(orders[0]["children"], 1)
+        reserved = worker.database.execute(
+            "SELECT reserved FROM departures WHERE tour_id='dalat' AND day='2028-03-08'"
+        ).fetchone()[0]
+        self.assertEqual(reserved, 4)
+
+        # Cancel draft intent clears bookingDraft
+        cancelled = await api(worker, "/api/chat", {"message": "Hủy đặt tour", "bookingDraft": {"tourId": "dalat"}})
+        self.assertNotIn("bookingDraft", json.loads(cancelled.body))

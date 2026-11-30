@@ -10,10 +10,11 @@ from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date
+from types import MappingProxyType
 from urllib.error import HTTPError, URLError
 from urllib.request import Request as UrlRequest, urlopen
 
-from .domain import ValidationError, text_length
+from .domain import ValidationError, contact_phone, text_length, valid_day
 from .ports import DestinationsPort, Row, TourCatalogPort
 
 MAX_MESSAGE_LENGTH = 500
@@ -76,9 +77,17 @@ REGION_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 POLICY_KEYWORDS = (
-    "dat tour", "giu cho", "huy don", "huy tour", "hoan tien", "thanh toan",
-    "hanh trinh cua toi", "kiem tra don", "xem don", "trang thai don",
-    "xac nhan", "chinh sach", "quy dinh", "quy tac", "cach dat", "dang ky dat",
+    "quy dinh", "chinh sach", "quy tac", "cach dat", "huy don", "huy tour",
+    "hoan tien", "thanh toan", "hanh trinh cua toi", "kiem tra don",
+    "xem don", "trang thai don", "xac nhan", "giu cho",
+)
+BOOKING_ACTION_KEYWORDS = (
+    "dat tour", "dat giup", "dat ho", "muon dat", "book tour", "book giup",
+    "dang ky tour", "giu cho giup", "giu cho ho", "dat chuyen", "dat lich",
+    "dat cho",
+)
+BOOKING_CANCEL_DRAFT_KEYWORDS = (
+    "huy dat", "thoi khong dat", "khong dat nua", "dung dat", "bo qua dat", "huy thao tac",
 )
 SCHEDULE_KEYWORDS = (
     "lich khoi hanh", "ngay khoi hanh", "ngay di", "con cho", "cho trong",
@@ -168,9 +177,61 @@ def contains_phrase(normalized_text: str, phrase: str) -> bool:
 
 
 @dataclass(frozen=True)
+class BookingDraftDTO:
+    tour_id: str | None = None
+    tour_title: str | None = None
+    day: str | None = None
+    adults: int | None = None
+    children: int | None = None
+    name: str | None = None
+    phone: str | None = None
+    unit_price: int | None = None
+    total: int | None = None
+    remaining_seats: int | None = None
+    ready: bool = False
+    missing: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "tourId": self.tour_id,
+            "tourTitle": self.tour_title,
+            "day": self.day,
+            "adults": self.adults,
+            "children": self.children,
+            "name": self.name,
+            "phone": self.phone,
+            "unitPrice": self.unit_price,
+            "total": self.total,
+            "remainingSeats": self.remaining_seats,
+            "ready": self.ready,
+            "missing": list(self.missing),
+        }
+
+
+def _clean_draft_input(raw: object) -> MappingProxyType:
+    if raw is None:
+        return MappingProxyType({})
+    if not isinstance(raw, dict):
+        raise ValidationError("Thông tin đặt tour tạm không hợp lệ.", "bookingDraft")
+    cleaned: dict[str, object] = {}
+    for key, limit in (("tourId", 70), ("day", 10), ("name", 80), ("phone", 20)):
+        val = raw.get(key)
+        if isinstance(val, str):
+            val = val.strip()
+            if val and text_length(val) <= limit:
+                cleaned[key] = val
+    for key, low, high in (("adults", 1, 100), ("children", 0, 99)):
+        val = raw.get(key)
+        if type(val) is int and low <= val <= high:
+            cleaned[key] = val
+    return MappingProxyType(cleaned)
+
+
+@dataclass(frozen=True)
 class ChatRequestDTO:
     message: str
     history: tuple[tuple[str, str], ...] = ()
+    booking_draft: MappingProxyType = MappingProxyType({})
 
     @classmethod
     def from_body(cls, body: dict) -> ChatRequestDTO:
@@ -198,7 +259,8 @@ class ChatRequestDTO:
                 cleaned = text.strip()
                 if cleaned and text_length(cleaned) <= MAX_MESSAGE_LENGTH:
                     turns.append((role, cleaned))
-        return cls(message=message, history=tuple(turns))
+        draft = _clean_draft_input(body.get("bookingDraft"))
+        return cls(message=message, history=tuple(turns), booking_draft=draft)
 
 
 @dataclass(frozen=True)
@@ -231,14 +293,18 @@ class ChatResponseDTO:
     tours: tuple[TourSuggestionDTO, ...] = ()
     suggestions: tuple[str, ...] = ()
     source: str = "rule_based"
+    booking_draft: BookingDraftDTO | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "reply": self.reply,
             "tours": [tour.to_dict() for tour in self.tours],
             "suggestions": list(self.suggestions),
             "source": self.source,
         }
+        if self.booking_draft is not None:
+            payload["bookingDraft"] = self.booking_draft.to_dict()
+        return payload
 
 
 @dataclass(frozen=True)
@@ -512,6 +578,116 @@ def extract_query(message: str, context: ChatContext) -> ParsedQuery:
     )
 
 
+def extract_booking_date(raw_message: str, norm: str, departures: list[dict[str, object]], today: str) -> str | None:
+    if any(contains_phrase(norm, kw) for kw in ("ngay gan nhat", "dot gan nhat", "som nhat")):
+        return str(departures[0]["day"]) if departures else None
+
+    iso_match = re.search(r"\b(\d{4})-(\d{2})-(\d{2})\b", raw_message)
+    if iso_match:
+        candidate = iso_match.group(0)
+        if valid_day(candidate):
+            return candidate
+
+    dmy_match = re.search(r"\b(\d{1,2})[/\-](\d{1,2})[/\-](\d{4})\b", raw_message)
+    if dmy_match:
+        d, m, y = int(dmy_match.group(1)), int(dmy_match.group(2)), int(dmy_match.group(3))
+        candidate = f"{y:04d}-{m:02d}-{d:02d}"
+        if valid_day(candidate):
+            return candidate
+
+    dm_match = re.search(r"(?:ngay\s+|dot\s+)?\b(\d{1,2})[/\-](\d{1,2})\b(?![/\-]\d)", raw_message)
+    if dm_match:
+        d, m = int(dm_match.group(1)), int(dm_match.group(2))
+        if 1 <= m <= 12 and 1 <= d <= 31:
+            suffix = f"-{m:02d}-{d:02d}"
+            for dep in departures:
+                if str(dep["day"]).endswith(suffix):
+                    return str(dep["day"])
+            year = int(today[:4])
+            candidate = f"{year:04d}{suffix}"
+            if valid_day(candidate) and candidate >= today:
+                return candidate
+            next_candidate = f"{year + 1:04d}{suffix}"
+            if valid_day(next_candidate):
+                return next_candidate
+    return None
+
+
+def extract_guest_counts(norm: str) -> tuple[int | None, int | None]:
+    adults: int | None = None
+    children: int | None = None
+
+    adult_match = re.search(r"\b(\d{1,3})\s*(?:nguoi lon|ng lon|nl|lon)\b", norm)
+    if adult_match:
+        val = int(adult_match.group(1))
+        if 1 <= val <= 100:
+            adults = val
+
+    child_match = re.search(r"\b(\d{1,3})\s*(?:tre em|tre nho|be|em be|te)\b", norm)
+    if child_match:
+        val = int(child_match.group(1))
+        if 0 <= val <= 99:
+            children = val
+    elif re.search(r"\b(?:khong|ko|k)\s*(?:co\s*)?(?:tre em|tre nho|be|em be)\b", norm):
+        children = 0
+
+    if adults is None:
+        generic = re.search(r"\b(\d{1,3})\s*(?:nguoi|khach|ve|suat|cho)\b", norm)
+        if generic:
+            val = int(generic.group(1))
+            if 1 <= val <= 100:
+                adults = val
+                if children is None:
+                    children = 0
+
+    return adults, children
+
+
+def extract_phone(raw_message: str) -> str | None:
+    match = re.search(r"(?<!\d)(\+?84|0)[0-9 .\-]{8,14}(?!\d)", raw_message)
+    if not match:
+        return None
+    cleaned = re.sub(r"\s+", "", match.group(0)).strip(".-")
+    if 9 <= len(cleaned) <= 16 and contact_phone(cleaned, r"[0-9+ ()-]{9,16}"):
+        return cleaned
+    return None
+
+
+def extract_contact_name(raw_message: str) -> str | None:
+    patterns = (
+        r"(?:họ\s*và\s*tên|họ\s*tên|tên\s*người\s*đặt|người\s*đại\s*diện|tên\s*mình\s*là|mình\s*tên(?:\s*là)?|tôi\s*tên(?:\s*là)?|tên)\s*[:\-]?\s*([^\n,;.0-9]{2,60})",
+    )
+    stop_words = re.compile(
+        r"\b(?:sđt|sdt|điện\s*thoại|phone|số|ngày|người\s*lớn|trẻ\s*em|bé|khách|tour|đặt|nhé|nha|ạ)\b",
+        re.IGNORECASE,
+    )
+    for pattern in patterns:
+        match = re.search(pattern, raw_message, re.IGNORECASE)
+        if not match:
+            continue
+        candidate = stop_words.split(match.group(1))[0].strip(" :,-.")
+        if 2 <= text_length(candidate) <= 80:
+            return candidate
+    return None
+
+
+def _is_booking_request(norm: str, has_active_draft: bool) -> bool:
+    if any(contains_phrase(norm, kw) for kw in BOOKING_CANCEL_DRAFT_KEYWORDS):
+        return False
+    if has_active_draft:
+        return True
+    if not any(contains_phrase(norm, kw) for kw in BOOKING_ACTION_KEYWORDS):
+        return False
+    # Keep pure policy questions ("quy định đặt tour", "cách đặt tour") in policy handler.
+    pure_policy = any(
+        contains_phrase(norm, kw)
+        for kw in ("quy dinh", "chinh sach", "quy tac", "cach dat", "huy don", "hoan tien", "hanh trinh cua toi")
+    )
+    if pure_policy and not re.search(r"\d", norm):
+        return False
+    return True
+
+
 class ChatResponder(ABC):
     """Strategy interface for generating tour chatbot responses (OCP)."""
 
@@ -525,6 +701,7 @@ class RuleBasedTourResponder(ChatResponder):
 
     async def respond(self, request: ChatRequestDTO, context: ChatContext) -> ChatResponseDTO:
         query = extract_query(request.message, context)
+        has_draft = bool(request.booking_draft)
 
         if query.wants_private:
             return ChatResponseDTO(
@@ -537,12 +714,22 @@ class RuleBasedTourResponder(ChatResponder):
                 source="rule_based",
             )
 
+        if has_draft and any(contains_phrase(query.normalized, kw) for kw in BOOKING_CANCEL_DRAFT_KEYWORDS):
+            return ChatResponseDTO(
+                reply="Đã hủy thao tác đặt tour hiện tại. Khi nào cần tìm tour hoặc đặt lại, bạn cứ nhắn mình nhé!",
+                suggestions=DEFAULT_SUGGESTIONS,
+                source="rule_based",
+            )
+
+        if _is_booking_request(query.normalized, has_draft):
+            return self._booking_response(request, query, context)
+
         if query.is_greeting:
             return ChatResponseDTO(
                 reply=(
                     "Chào bạn! Mình là trợ lý tư vấn tour của Mingo. "
                     "Bạn có thể hỏi mình gợi ý tour theo miền, ngân sách, số ngày, kiểm tra lịch khởi hành còn chỗ, "
-                    "tìm địa danh/đặc sản vùng miền hoặc hỏi quy định đặt giữ chỗ và hủy đơn."
+                    "tìm địa danh/đặc sản vùng miền, đặt tour hộ hoặc hỏi quy định đặt giữ chỗ và hủy đơn."
                 ),
                 suggestions=DEFAULT_SUGGESTIONS,
                 source="rule_based",
@@ -559,7 +746,7 @@ class RuleBasedTourResponder(ChatResponder):
         if not query.has_tour_intent and not query.wants_policy:
             return ChatResponseDTO(
                 reply=(
-                    "Xin lỗi, mình chỉ hỗ trợ tư vấn về tour du lịch Mingo, lịch khởi hành còn chỗ, "
+                    "Xin lỗi, mình chỉ hỗ trợ tư vấn về tour du lịch Mingo, đặt tour hộ, lịch khởi hành còn chỗ, "
                     "địa danh/đặc sản 34 tỉnh thành và quy định đặt hoặc hủy tour. "
                     "Bạn thử hỏi theo miền, mức giá hoặc số ngày mong muốn nhé!"
                 ),
@@ -574,6 +761,220 @@ class RuleBasedTourResponder(ChatResponder):
             return self._destination_response(query, context)
 
         return self._tour_and_schedule_response(query, context)
+
+    def _resolve_booking_tour(self, request: ChatRequestDTO, query: ParsedQuery, context: ChatContext) -> Row | None:
+        draft_tour_id = request.booking_draft.get("tourId")
+        by_id = {str(t.get("id", "")): t for t in context.tours if not t.get("hidden")}
+
+        # Allow switching tour if user explicitly names another tour in the new message.
+        if query.matched_tour_ids:
+            for tid in query.matched_tour_ids:
+                if tid in by_id:
+                    return by_id[tid]
+
+        if query.province_ids and not draft_tour_id:
+            candidates = [
+                t for t in by_id.values()
+                if province_id_for_name(str(t.get("province", ""))) in query.province_ids
+            ]
+            open_candidates = [t for t in candidates if open_departures(t, context.today)]
+            if open_candidates:
+                return open_candidates[0]
+            if candidates:
+                return candidates[0]
+
+        if isinstance(draft_tour_id, str) and draft_tour_id in by_id:
+            return by_id[draft_tour_id]
+
+        if query.province_ids:
+            for t in by_id.values():
+                if province_id_for_name(str(t.get("province", ""))) in query.province_ids:
+                    return t
+        return None
+
+    def _booking_response(
+        self, request: ChatRequestDTO, query: ParsedQuery, context: ChatContext
+    ) -> ChatResponseDTO:
+        prev = request.booking_draft
+        tour = self._resolve_booking_tour(request, query, context)
+
+        new_adults, new_children = extract_guest_counts(query.normalized)
+        adults = new_adults if new_adults is not None else (prev.get("adults") if isinstance(prev.get("adults"), int) else None)
+        if new_children is not None:
+            children = new_children
+        elif isinstance(prev.get("children"), int):
+            children = prev["children"]
+        elif adults is not None:
+            children = 0
+        else:
+            children = None
+
+        name = extract_contact_name(request.message) or (prev.get("name") if isinstance(prev.get("name"), str) else None)
+        phone = extract_phone(request.message) or (prev.get("phone") if isinstance(prev.get("phone"), str) else None)
+        if name is None and prev.get("tourId"):
+            stripped = re.sub(r"(?<!\d)(\+?84|0)[0-9 .\-]{8,14}(?!\d)", " ", request.message)
+            stripped = re.sub(r"\b\d{1,4}[/\-]\d{1,2}(?:[/\-]\d{2,4})?\b", " ", stripped)
+            stripped = re.sub(r"\b\d{1,3}\s*(?:người\s*lớn|trẻ\s*em|bé|khách|người|nl|te)\b", " ", stripped, flags=re.IGNORECASE)
+            stripped = re.sub(r"\b(?:sđt|sdt|điện\s*thoại|phone|và|,|;|-|:)\b", " ", stripped, flags=re.IGNORECASE)
+            candidate = re.sub(r"\s+", " ", stripped).strip(" ,.-:;")
+            words = candidate.split()
+            if (
+                2 <= len(words) <= 5
+                and 4 <= text_length(candidate) <= 60
+                and re.fullmatch(r"[A-Za-zÀ-ỹ\s]+", candidate)
+                and not any(
+                    contains_phrase(normalize_vi(candidate), kw)
+                    for kw in ("chon ngay", "doi ngay", "sua so", "dat tour", "huy", "mien", "gia", "ngay")
+                )
+            ):
+                name = candidate
+
+        if tour is None:
+            draft = BookingDraftDTO(
+                adults=adults, children=children, name=name, phone=phone,
+                ready=False, missing=("tourId",),
+            )
+            sample_tours = self._select_tours(query, context, ignore_price_days=True)
+            suggestions = tuple(f"Đặt tour {t.province}" for t in sample_tours[:3]) + ("Hủy đặt tour",)
+            return ChatResponseDTO(
+                reply=(
+                    "Mình sẵn sàng hỗ trợ đặt tour cho bạn! Bạn muốn đặt tour nào (ví dụ: Đà Lạt, Đà Nẵng & Hội An, Hạ Long, Sa Pa...)?\n"
+                    "Bạn có thể nhắn kèm luôn ngày khởi hành, số người lớn, số trẻ em, họ tên và số điện thoại."
+                ),
+                tours=sample_tours,
+                suggestions=suggestions,
+                source="rule_based",
+                booking_draft=draft,
+            )
+
+        departures = open_departures(tour, context.today)
+        tour_id = str(tour.get("id", ""))
+        tour_title = str(tour.get("title", ""))
+        unit_price = effective_price(tour)
+
+        if not departures:
+            return ChatResponseDTO(
+                reply=(
+                    f"Rất tiếc, tour \"{tour_title}\" hiện chưa có đợt khởi hành còn chỗ từ ngày {format_vn_date(context.today)}. "
+                    "Bạn có muốn chọn một tour khác đang còn chỗ không?"
+                ),
+                suggestions=("Lịch khởi hành còn chỗ sắp tới", "Tour miền Trung dưới 5 triệu 3 ngày", "Hủy đặt tour"),
+                source="rule_based",
+            )
+
+        extracted_day = extract_booking_date(request.message, query.normalized, departures, context.today)
+        prev_day = prev.get("day") if isinstance(prev.get("day"), str) else None
+        # Reset day if user switched to a different tour.
+        if prev.get("tourId") and prev.get("tourId") != tour_id and extracted_day is None:
+            prev_day = None
+        day = extracted_day or prev_day
+
+        dep_by_day = {str(d["day"]): d for d in departures}
+        date_error = ""
+        remaining_seats: int | None = None
+        if day is not None:
+            if day not in dep_by_day:
+                open_list = ", ".join(f"{format_vn_date(str(d['day']))} (còn {d['remaining']} chỗ)" for d in departures[:4])
+                date_error = (
+                    f"Ngày {format_vn_date(day)} hiện không mở bán hoặc đã hết chỗ. "
+                    f"Các đợt còn chỗ của tour này: {open_list}."
+                )
+                day = None
+            else:
+                remaining_seats = int(dep_by_day[day]["remaining"])
+
+        seat_error = ""
+        if day is not None and adults is not None and remaining_seats is not None:
+            total_guests = adults + (children or 0)
+            if total_guests > remaining_seats:
+                seat_error = (
+                    f"Đợt ngày {format_vn_date(day)} chỉ còn {remaining_seats} chỗ (bạn đang chọn {total_guests} khách). "
+                    "Vui lòng giảm số khách hoặc chọn đợt khởi hành khác."
+                )
+
+        missing: list[str] = []
+        if not day:
+            missing.append("day")
+        if adults is None:
+            missing.append("adults")
+        if not name:
+            missing.append("name")
+        if not phone:
+            missing.append("phone")
+
+        total_price = (adults + (children or 0)) * unit_price if adults is not None else None
+        ready = (not missing) and (not date_error) and (not seat_error)
+
+        draft = BookingDraftDTO(
+            tour_id=tour_id,
+            tour_title=tour_title,
+            day=day,
+            adults=adults,
+            children=children if children is not None else (0 if adults is not None else None),
+            name=name,
+            phone=phone,
+            unit_price=unit_price,
+            total=total_price,
+            remaining_seats=remaining_seats,
+            ready=ready,
+            missing=tuple(missing),
+        )
+
+        if ready:
+            return ChatResponseDTO(
+                reply=(
+                    "Mình đã tổng hợp đầy đủ thông tin đơn đặt tour. "
+                    "Bạn vui lòng kiểm tra lại bảng tóm tắt bên dưới và bấm \"Xác nhận đặt tour\" để lưu đơn vào hệ thống:"
+                ),
+                suggestions=("Sửa số khách", "Đổi ngày khởi hành", "Hủy đặt tour"),
+                source="rule_based",
+                booking_draft=draft,
+            )
+
+        lines: list[str] = [f"Đang chuẩn bị đơn đặt tour: {tour_title} ({format_vnd(unit_price)}/khách)."]
+        if date_error:
+            lines.append(date_error)
+        if seat_error:
+            lines.append(seat_error)
+
+        collected: list[str] = []
+        if day:
+            collected.append(f"Ngày đi {format_vn_date(day)}")
+        if adults is not None:
+            collected.append(f"{adults} người lớn, {children or 0} trẻ em")
+        if name:
+            collected.append(f"Tên: {name}")
+        if phone:
+            collected.append(f"SĐT: {phone}")
+        if collected:
+            lines.append("• Đã có: " + " | ".join(collected) + ".")
+
+        ask_parts: list[str] = []
+        quick: list[str] = []
+        if "day" in missing:
+            open_dates = [f"{format_vn_date(str(d['day']))} (còn {d['remaining']} chỗ)" for d in departures[:3]]
+            ask_parts.append("ngày khởi hành (hiện còn: " + ", ".join(open_dates) + ")")
+            for d in departures[:2]:
+                quick.append(f"Chọn ngày {format_vn_date(str(d['day']))}")
+        if "adults" in missing:
+            ask_parts.append("số người lớn và số trẻ em")
+            quick.append("2 người lớn, 0 trẻ em")
+            quick.append("2 người lớn, 1 trẻ em")
+        if "name" in missing:
+            ask_parts.append("họ tên người đại diện")
+        if "phone" in missing:
+            ask_parts.append("số điện thoại liên hệ")
+
+        if ask_parts:
+            lines.append("• Vui lòng bổ sung: " + ", ".join(ask_parts) + ".")
+        quick.append("Hủy đặt tour")
+
+        return ChatResponseDTO(
+            reply="\n".join(lines),
+            suggestions=tuple(quick[:4]),
+            source="rule_based",
+            booking_draft=draft,
+        )
 
     def _policy_response(self) -> ChatResponseDTO:
         return ChatResponseDTO(
@@ -845,6 +1246,8 @@ class ExternalLLMResponder(ChatResponder):
 
     async def respond(self, request: ChatRequestDTO, context: ChatContext) -> ChatResponseDTO:
         grounded = await self.fallback.respond(request, context)
+        if grounded.booking_draft is not None:
+            return grounded
         if not self.api_url or not self.api_key:
             return grounded
         try:
