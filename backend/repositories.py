@@ -7,6 +7,8 @@ from .domain import Booking, Departure, PaymentEvent, ConflictError
 from .pricing import PricingPolicy, StandardPrice
 from .views import booking_view, departure_view, payment_view
 
+PRICE_CHANGED = "Giá tour đã được cập nhật. Vui lòng tải lại trang và xác nhận giá."
+
 
 class AccountsRepository:
     def __init__(self, db):
@@ -89,7 +91,7 @@ class BookingRepository:
         if type(unit_price) is not int or not 1 <= unit_price <= 1_000_000_000:
             raise ValueError("Giá chốt phải là số nguyên dương hợp lệ.")
         if booking.unit_price is not None and booking.unit_price != unit_price:
-            raise ConflictError("Giá tour đã thay đổi. Vui lòng tải lại trang và xác nhận giá mới.", "expectedPrice")
+            raise ConflictError(PRICE_CHANGED, "expectedPrice")
         inserted = await self.db.execute("""
             INSERT INTO bookings (id,user_id,tour_id,day,title,name,phone,adults,children,unit_price)
             SELECT ?,?,t.id,d.day,t.title,?,?,?,?,?
@@ -102,7 +104,13 @@ class BookingRepository:
         if inserted:
             return True
         previous = await self.db.first("SELECT * FROM bookings WHERE id = ?", booking.id)
-        return self.same_request(previous, booking) if previous else False
+        if previous:
+            return self.same_request(previous, booking)
+        if booking.unit_price is not None:
+            latest = await self.db.first("SELECT price FROM tours WHERE id = ?", booking.tour_id)
+            if latest and latest["price"] != list_price:
+                raise ConflictError(PRICE_CHANGED, "expectedPrice")
+        return False
 
     @staticmethod
     def same_request(previous, booking):

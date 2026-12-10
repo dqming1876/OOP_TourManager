@@ -45,9 +45,17 @@ function createFakeDocument() {
       this.listeners.set(type, list);
     }
     click() {
+      if (this.disabled) return;
       for (const fn of this.listeners.get('click') || []) fn({ preventDefault() {} });
     }
     focus() {}
+    querySelectorAll(selector) {
+      const parts = selector.split(',').map((part) => part.trim());
+      return this.findAll((node) => parts.some((part) => part.startsWith('.')
+        ? node.className.split(/\s+/).includes(part.slice(1))
+        : node.tagName === part.toUpperCase()));
+    }
+    querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
     findAll(predicate) {
       const out = [];
       const walk = (node) => {
@@ -59,9 +67,14 @@ function createFakeDocument() {
     }
   }
 
-  return {
-    createElement: (tag) => new FakeElement(tag),
+  const doc = new FakeElement('document');
+  doc.body = new FakeElement('body');
+  doc.createElement = (tag) => new FakeElement(tag);
+  doc.getElementById = (id) => doc.body.findAll((node) => node.id === id)[0] || null;
+  doc.dispatchEvent = (event) => {
+    for (const listener of doc.listeners.get(event.type) || []) listener(event);
   };
+  return doc;
 }
 
 function loadContext(extra = {}) {
@@ -285,6 +298,15 @@ test('Renders inline booking form card when bookingDraft is incomplete and submi
 
   const submitListeners = formNode.listeners.get('submit') || [];
   assert.equal(submitListeners.length, 1);
+  adultsInput.value = '2.5';
+  submitListeners[0]({ preventDefault() {} });
+  assert.equal(submitted.length, 0);
+  adultsInput.value = '2';
+
+  phoneInput.value = '0--------';
+  submitListeners[0]({ preventDefault() {} });
+  assert.equal(submitted.length, 0);
+  phoneInput.value = '0912.345.678';
   submitListeners[0]({ preventDefault() {} });
 
   assert.equal(submitted.length, 1);
@@ -296,4 +318,67 @@ test('Renders inline booking form card when bookingDraft is incomplete and submi
     name: 'Nguyễn An',
     phone: '0912345678',
   });
+});
+
+test('Customer advice omits profile data and logout clears forms and in-flight replies', async () => {
+  const doc = createFakeDocument();
+  const calls = [];
+  const reply = (data) => ({ ok: true, json: async () => data });
+  let resolvePending;
+  const fetch = async (_url, options) => {
+    calls.push(JSON.parse(options.body));
+    switch (calls.length) {
+      case 1:
+        return reply({ reply: 'Địa danh ở Huế' });
+      case 2:
+        return reply({
+          reply: 'Mời điền phiếu',
+          bookingDraft: { ready: false, tourId: 'hue', tourTitle: 'Huế', name: null, phone: null },
+        });
+      case 3:
+        return new Promise((resolve) => { resolvePending = resolve; });
+      default:
+        return reply({ reply: 'Xin chào khách mới' });
+    }
+  };
+  const ctx = loadContext({ document: doc, user: { role: 'customer', name: 'An', phone: '0912345678' }, fetch });
+  const widget = ctx.initMingoChatbot();
+  await widget.sendPrompt('Địa danh ở Huế?');
+  assert.equal(calls[0].bookingDraft, undefined);
+  await widget.sendPrompt('Đặt tour Huế');
+  const find = (predicate) => widget.panel.findAll(predicate);
+  assert.equal(find((node) => node.name === 'name')[0].value, 'An');
+  assert.equal(find((node) => node.name === 'phone')[0].value, '0912345678');
+  const pending = widget.sendPrompt('2 người lớn');
+  assert.equal(calls[2].bookingDraft.tourId, 'hue');
+
+  ctx.user = null;
+  doc.dispatchEvent({ type: 'mingo:logout' });
+  assert.equal(find((node) => node.name === 'phone').length, 0);
+  await widget.sendPrompt('Xin chào');
+  assert.deepEqual(calls[3].history, []);
+  assert.equal(calls[3].bookingDraft, undefined);
+  resolvePending(reply({ reply: 'Thông tin của khách trước' }));
+  assert.equal(await pending, false);
+  assert.equal(find((node) => node.textContent === 'Thông tin của khách trước').length, 0);
+});
+
+test('Cancelling by message retires the earlier confirmation card', async () => {
+  const doc = createFakeDocument();
+  const urls = [];
+  const fetch = async (url) => {
+    urls.push(url);
+    const draft = { tourId: 'hue', day: '2028-03-04', adults: 1, ready: true };
+    const data = urls.length === 1 ? { reply: 'Xác nhận?', bookingDraft: draft } : { reply: 'Đã hủy' };
+    return { ok: true, json: async () => data };
+  };
+  const ctx = loadContext({ document: doc, user: { role: 'customer', id: 'alice' }, fetch });
+  const widget = ctx.initMingoChatbot();
+  await widget.sendPrompt('Đặt tour Huế');
+  const confirm = widget.panel.querySelector('.chat-confirm-submit');
+  assert.equal(confirm.disabled, false);
+  await widget.sendPrompt('Hủy đặt tour');
+  assert.equal(confirm.disabled, true);
+  confirm.click();
+  assert.deepEqual(urls, ['/api/chat', '/api/chat']);
 });

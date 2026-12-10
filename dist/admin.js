@@ -240,7 +240,7 @@ function editTour(id) {
           `<option ${t?.province === p.name ? "selected" : ""}>${esc(p.name)}</option>`,
       ).join("")}</select></label>
       <label>Giá mỗi khách<input name="price" type="number" min="1" max="1000000000" value="${t?.price || 2000000}" required></label>
-      <label>Số ngày<input name="days" type="number" min="1" max="30" value="${t?.days || 3}" oninput="renderItinerary(this.value)" required></label>
+      <label>Số ngày<input name="days" type="number" min="1" max="30" value="${t?.days || 3}" onchange="renderItinerary(this.value)" required></label>
       <label>Mô tả<textarea name="desc" required maxlength="4000">${esc(t?.desc)}</textarea></label>
       <label>Loại hình<select name="category">${[
         "Biển đảo",
@@ -264,6 +264,11 @@ function editTour(id) {
 }
 
 function renderItinerary(count, saved, savedStops) {
+  const length = Number(count);
+  if (!Number.isInteger(length) || length < 1 || length > 30) return;
+  const editor = $("#itinerary-editor");
+  const provinceName = $("#modal form").elements.province.value;
+  const keepStops = savedStops !== undefined || editor.dataset.province === provinceName;
   const values =
     saved ||
     Array.from(document.querySelectorAll("[data-day]"), (field) => field.value);
@@ -273,12 +278,12 @@ function renderItinerary(count, saved, savedStops) {
       document.querySelectorAll("[data-stop]"),
       (field) => field.value,
     );
-  const names = province($("#modal form").elements.province.value).attractions;
-  const length = Math.min(30, Math.max(0, Number(count)));
+  const names = province(provinceName).attractions;
+  editor.dataset.province = provinceName;
   $("#stop-count").textContent = "Lịch trình gồm " + length + " ngày.";
-  $("#itinerary-editor").innerHTML = Array.from({ length }, (_, i) => {
+  editor.innerHTML = Array.from({ length }, (_, i) => {
     const options = [
-      ...new Set([...names, ...(savedStops && stops[i] ? [stops[i]] : [])]),
+      ...new Set([...names, ...(keepStops && stops[i] ? [stops[i]] : [])]),
     ];
     return `<div class="itinerary-row"><label>Điểm ghé ngày ${i + 1}<select name="stop-${i}" data-stop required>${options
       .map(
@@ -509,18 +514,24 @@ function bookingManagement(payments) {
     }`;
 }
 
+let bookingDialogRequest = 0;
+
 async function editBooking(id, payments) {
   const b = bookings.find((order) => order.id === id);
   if (!b) return;
+  const request = ++bookingDialogRequest;
+  const panel = $("#admin-content");
+  const stillSelected = () => request === bookingDialogRequest && panel?.isConnected &&
+    location.hash.startsWith("#admin") && !$("#modal")?.open;
   let history;
   try {
     const result = await operationsApi("bookings/" + b.id + "/payments");
     history = result.payments;
   } catch (error) {
-    toast(error.message);
+    if (stillSelected()) toast(error.message);
     return;
   }
-  if (!location.hash.startsWith("#admin")) return;
+  if (!stillSelected()) return;
   const net = history.reduce(
     (total, row) =>
       total +

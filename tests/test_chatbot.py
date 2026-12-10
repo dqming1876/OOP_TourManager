@@ -142,6 +142,54 @@ class ChatbotUnitTests(IsolatedAsyncioTestCase):
         self.assertEqual(parsed.max_price, 5_000_000)
         self.assertEqual((parsed.min_days, parsed.max_days), (3, 3))
 
+    def test_price_units_do_not_consume_guest_counts_or_duration(self):
+        for message, bounds in (
+            ("2 người lớn 2 trẻ em", (None, None)),
+            ("Dưới 4.500.000 đồng", (None, 4_500_000)),
+            ("Từ 2 đến 4tr5", (2_000_000, 4_500_000)),
+            ("Dưới 4tr 3 ngày", (None, 4_000_000)),
+            ("Tour 3 ngày 2 đêm", (None, None)),
+        ):
+            with self.subTest(message=message):
+                self.assertEqual(extract_price_bounds(normalize_vi(message)), bounds)
+
+    async def test_booking_respects_price_duration_and_selected_title(self):
+        cheaper = dict(FAKE_TOURS[0], id="cheap-dn", title="Đà Nẵng bình dân",
+                       price=2_000_000, bookingPrice=2_000_000, days=2)
+        service = ChatService(FakeCatalogPort([FAKE_TOURS[0], cheaper]), FakeDestinationsPort(),
+                              RuleBasedTourResponder(), TODAY)
+
+        for message in ("Đặt tour Đà Nẵng 2 ngày", "Đặt tour Đà Nẵng dưới 3 triệu",
+                        "Đặt tour Đà Nẵng bình dân"):
+            with self.subTest(message=message):
+                response = await service.ask({"message": message})
+                self.assertEqual(response["bookingDraft"]["tourId"], "cheap-dn")
+        empty = await service.ask({"message": "Đặt tour Đà Nẵng dưới 1 triệu"})
+        self.assertNotIn("bookingDraft", empty)
+        multiple = await service.ask({"message": "Đặt tour Đà Nẵng"})
+        self.assertEqual({t["id"] for t in multiple["bookingDraft"]["availableTours"]}, {"cheap-dn", "dn-3d"})
+
+    async def test_profile_details_alone_do_not_start_booking(self):
+        service = ChatService(FakeCatalogPort(), FakeDestinationsPort(), RuleBasedTourResponder(), TODAY)
+        profile = {"name": "Nguyễn An", "phone": "0912345678"}
+        advice = await service.ask({"message": "Đặc sản Đà Nẵng có gì?", "bookingDraft": profile})
+        self.assertIn("Mì Quảng", advice["reply"])
+        self.assertNotIn("bookingDraft", advice)
+        booking = await service.ask({"message": "2 người lớn 1 trẻ em", "bookingDraft": {**profile, "active": True}})
+        self.assertEqual(booking["bookingDraft"]["adults"], 2)
+        self.assertEqual(booking["bookingDraft"]["children"], 1)
+        self.assertEqual(booking["bookingDraft"]["name"], profile["name"])
+
+    async def test_confirmable_draft_validates_contact_phone_like_booking(self):
+        service = ChatService(FakeCatalogPort(), FakeDestinationsPort(), RuleBasedTourResponder(), TODAY)
+        draft = {"tourId": "dn-3d", "name": "Nguyễn An", "day": "2028-03-05", "adults": 1}
+        for phone, ready in (("0912.345.678", True), ("12345678", False), ("+84 (912) 345678", True)):
+            with self.subTest(phone=phone):
+                response = await service.ask({"message": "Đã điền phiếu đặt tour.", "bookingDraft": {**draft, "phone": phone}})
+                self.assertEqual(response["bookingDraft"]["ready"], ready)
+                if ready:
+                    self.assertEqual(response["bookingDraft"]["phone"], phone.replace(".", ""))
+
     async def test_recommends_matching_open_tours_and_excludes_past_soldout_hidden(self):
         catalog = FakeCatalogPort()
         service = ChatService(catalog, FakeDestinationsPort(), RuleBasedTourResponder(), TODAY)

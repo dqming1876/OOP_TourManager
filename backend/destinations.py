@@ -11,8 +11,13 @@ LOCAL_IMAGE_PATH = re.compile(r"/images/[A-Za-z0-9._-]+")
 def valid_image_url(value):
     if LOCAL_IMAGE_PATH.fullmatch(value) and ".." not in value:
         return True
-    url = urlsplit(value)
-    return url.scheme == "https" and bool(url.hostname) and not url.username and not url.password
+    try:
+        url = urlsplit(value)
+        url.port  # urllib parses and validates the port only when this property is read.
+    except ValueError:
+        return False
+    return (url.scheme == "https" and bool(url.hostname) and not url.username and not url.password
+            and not any(char.isspace() for char in url.hostname))
 
 
 class DestinationsService:

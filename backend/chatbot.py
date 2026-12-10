@@ -228,6 +228,8 @@ def _clean_draft_input(raw: object) -> MappingProxyType:
     if not isinstance(raw, dict):
         raise ValidationError("Thông tin đặt tour tạm không hợp lệ.", "bookingDraft")
     cleaned: dict[str, object] = {}
+    if raw.get("active") is True:
+        cleaned["active"] = True
     for key, limit in (("tourId", 70), ("day", 10), ("name", 80), ("phone", 20)):
         val = raw.get(key)
         if isinstance(val, str):
@@ -413,34 +415,32 @@ def to_suggestion(tour: Row, today: str) -> TourSuggestionDTO | None:
 
 
 def _parse_vnd_amount(number_str: str, unit: str, tail_str: str = "") -> int | None:
-    unit = unit.lower().strip()
-    cleaned = number_str.strip()
-    if unit in ("tr", "trieu", "m"):
+    if unit in ("trieu", "tr", "k", "nghin", "ngan"):
+        number = number_str.replace(",", ".")
+        whole, point, fraction = number.partition(".")
         if tail_str:
-            value = float(f"{cleaned}.{tail_str}")
-        else:
-            value = float(cleaned.replace(",", "."))
-        return int(round(value * 1_000_000))
-    if unit in ("k", "nghin", "ngan"):
-        value = float(cleaned.replace(",", "."))
-        return int(round(value * 1_000))
-    if unit in ("d", "vnd", "dong"):
-        digits = re.sub(r"[.,]", "", cleaned)
-        return int(digits) if digits.isdigit() else None
-    digits = re.sub(r"[.,]", "", cleaned)
-    if digits.isdigit():
-        amount = int(digits)
-        return amount if amount >= 100_000 else None
-    return None
+            if point or unit != "tr":
+                return None
+            fraction = tail_str
+        if fraction and not fraction.isdigit():
+            return None
+        places = 6 if unit in ("trieu", "tr") else 3
+        return int(whole) * 10**places + int(fraction[:places].ljust(places, "0"))
+
+    if not re.fullmatch(r"\d+|\d{1,3}(?:[.,]\d{3})+", number_str):
+        return None
+    amount = int(re.sub(r"[.,]", "", number_str))
+    return amount if unit or amount >= 100_000 else None
 
 
 def extract_price_bounds(norm: str) -> tuple[int | None, int | None]:
-    # Range: "tu 2 den 5 trieu", "2 - 4tr", "2tr5 - 4tr"
-    range_match = re.search(
-        r"(?:tu\s+)?(\d+(?:[.,]\d+)?)\s*(tr|trieu|k|nghin|ngan|vnd|d|dong)?\s*(\d)?\s*"
-        r"(?:den|toi|-)\s*(\d+(?:[.,]\d+)?)\s*(tr|trieu|k|nghin|ngan|vnd|d|dong)\s*(\d)?",
-        norm,
-    )
+    # Only an adjacent digit is part of shorthand such as "3tr5". A following
+    # guest count or duration belongs to the next part of the request.
+    number = r"(?<![\w.,])(\d+(?:[.,]\d+)*)"
+    unit = r"(trieu|tr|nghin|ngan|k|vnd|dong|d)(\d)?(?![a-z0-9])"
+    optional_unit = rf"{number}(?:\s*{unit})?"
+    with_unit = rf"{number}\s*{unit}"
+    range_match = re.search(rf"{optional_unit}\s*(?:den|toi|-)\s*{with_unit}", norm)
     if range_match:
         u2 = range_match.group(5)
         u1 = range_match.group(2) or u2
@@ -453,8 +453,7 @@ def extract_price_bounds(norm: str) -> tuple[int | None, int | None]:
     max_price: int | None = None
 
     max_match = re.search(
-        r"(?:duoi|toi da|khong qua|khong vuot qua|nho hon|it hon|<=|<)\s*"
-        r"(\d+(?:[.,]\d+)?)\s*(tr|trieu|k|nghin|ngan|vnd|d|dong)?(?:\s*(\d)(?![0-9]))?",
+        rf"(?:duoi|toi da|khong qua|khong vuot qua|nho hon|it hon|<=|<)\s*{optional_unit}",
         norm,
     )
     if max_match:
@@ -463,8 +462,7 @@ def extract_price_bounds(norm: str) -> tuple[int | None, int | None]:
         max_price = _parse_vnd_amount(max_match.group(1), unit, tail)
 
     min_match = re.search(
-        r"(?:tren|tu|toi thieu|lon hon|nhieu hon|>=|>)\s*"
-        r"(\d+(?:[.,]\d+)?)\s*(tr|trieu|k|nghin|ngan|vnd|d|dong)?(?:\s*(\d)(?![0-9]))?",
+        rf"(?:tren|tu|toi thieu|lon hon|nhieu hon|>=|>)\s*{optional_unit}",
         norm,
     )
     if min_match:
@@ -476,8 +474,7 @@ def extract_price_bounds(norm: str) -> tuple[int | None, int | None]:
 
     if min_price is None and max_price is None:
         approx_match = re.search(
-            r"(?:tam|khoang|ngan sach|gia|kinh phi)?\s*"
-            r"(\d+(?:[.,]\d+)?)\s*(tr|trieu|k|nghin|ngan|vnd|dong)(?:\s*(\d)(?![0-9]))?",
+            with_unit,
             norm,
         )
         if approx_match:
@@ -486,8 +483,8 @@ def extract_price_bounds(norm: str) -> tuple[int | None, int | None]:
             amount = _parse_vnd_amount(approx_match.group(1), unit, tail)
             if amount is not None:
                 if contains_phrase(norm, "tam") or contains_phrase(norm, "khoang"):
-                    min_price = max(1, int(amount * 0.75))
-                    max_price = int(amount * 1.25)
+                    min_price = max(1, amount * 3 // 4)
+                    max_price = amount * 5 // 4
                 else:
                     max_price = amount
 
@@ -684,7 +681,7 @@ def extract_phone(raw_message: str) -> str | None:
     match = re.search(r"(?<!\d)(\+?84|0)[0-9 .\-]{8,14}(?!\d)", raw_message)
     if not match:
         return None
-    cleaned = re.sub(r"\s+", "", match.group(0)).strip(".-")
+    cleaned = re.sub(r"[\s.]+", "", match.group(0)).strip("-")
     if 9 <= len(cleaned) <= 16 and contact_phone(cleaned, r"[0-9+ ()-]{9,16}"):
         return cleaned
     return None
@@ -738,7 +735,7 @@ class RuleBasedTourResponder(ChatResponder):
 
     async def respond(self, request: ChatRequestDTO, context: ChatContext) -> ChatResponseDTO:
         query = extract_query(request.message, context)
-        has_draft = bool(request.booking_draft)
+        has_draft = any(key not in ("name", "phone") for key in request.booking_draft)
 
         if query.wants_private:
             return ChatResponseDTO(
@@ -801,32 +798,20 @@ class RuleBasedTourResponder(ChatResponder):
 
     def _resolve_booking_tour(self, request: ChatRequestDTO, query: ParsedQuery, context: ChatContext) -> Row | None:
         draft_tour_id = request.booking_draft.get("tourId")
-        by_id = {str(t.get("id", "")): t for t in context.tours if not t.get("hidden")}
+        if not query.province_ids and not query.matched_tour_ids and not query.region and draft_tour_id:
+            return next((t for _, t in self._matching_raw_tours(query, context) if t.get("id") == draft_tour_id), None)
 
-        # Allow switching tour if user explicitly names another tour in the new message.
-        if query.matched_tour_ids:
-            for tid in query.matched_tour_ids:
-                if tid in by_id:
-                    return by_id[tid]
-
-        if query.province_ids and not draft_tour_id:
-            candidates = [
-                t for t in by_id.values()
-                if province_id_for_name(str(t.get("province", ""))) in query.province_ids
-            ]
-            open_candidates = [t for t in candidates if open_departures(t, context.today)]
-            if open_candidates:
-                return open_candidates[0]
-            if candidates:
-                return candidates[0]
-
-        if isinstance(draft_tour_id, str) and draft_tour_id in by_id:
-            return by_id[draft_tour_id]
-
-        if query.province_ids:
-            for t in by_id.values():
-                if province_id_for_name(str(t.get("province", ""))) in query.province_ids:
-                    return t
+        if query.province_ids or query.matched_tour_ids:
+            matches = [t for _, t in self._matching_raw_tours(query, context)]
+            # Exact titles distinguish two tours in the same province.
+            titled = [t for t in matches if contains_phrase(query.normalized, normalize_vi(str(t.get("title") or "")))]
+            if len(titled) == 1:
+                return titled[0]
+            if len(matches) == 1:
+                return matches[0]
+            open_matches = [t for t in matches if open_departures(t, context.today)]
+            if len(open_matches) == 1:
+                return open_matches[0]
         return None
 
     def _booking_response(
@@ -963,7 +948,9 @@ class RuleBasedTourResponder(ChatResponder):
                 )
 
         phone_error = ""
-        if phone and not contact_phone(phone, r"[0-9+\-.() ]{8,20}"):
+        if phone:
+            phone = phone.replace(".", "")
+        if phone and not contact_phone(phone, r"[0-9+ ()-]{9,16}"):
             phone_error = "Số điện thoại chưa đúng định dạng (ví dụ: 0912345678). Vui lòng kiểm tra lại."
             phone = None
 
