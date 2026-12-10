@@ -54,3 +54,50 @@ test('Admin overview reflects shared live orders and only bookable tours', async
   assert.doesNotMatch(content.html, /ORDER-PAST|Tour past|Tour full|Tour hidden/);
   assert.match(status.textContent, /Đã cập nhật/);
 });
+
+test('Resizing an itinerary keeps existing stops even after a catalog rename', () => {
+  const editor = { dataset: {}, innerHTML: '' };
+  const form = { elements: { province: { value: 'Hà Nội' } } };
+  const fields = { '[data-stop]': [{ value: 'Điểm cũ' }], '[data-day]': [{ value: 'Nội dung đã sửa' }] };
+  const context = vm.createContext({
+    document: { addEventListener() {}, querySelectorAll: selector => fields[selector] },
+    $: selector => ({ '#modal form': form, '#itinerary-editor': editor, '#stop-count': {} })[selector],
+    province: name => ({ attractions: [name === 'Hà Nội' ? 'Điểm mới' : 'Đà Lạt'] }),
+    esc: value => String(value ?? ''),
+  });
+  vm.runInContext(source, context);
+  context.renderItinerary(1, ['Nội dung ban đầu'], ['Điểm cũ']);
+  context.renderItinerary(2);
+  assert.match(editor.innerHTML, /<option selected>Điểm cũ<\/option>/);
+  assert.match(editor.innerHTML, /Nội dung đã sửa/);
+  const before = editor.innerHTML;
+  context.renderItinerary('');
+  assert.equal(editor.innerHTML, before);
+  form.elements.province.value = 'Lâm Đồng';
+  context.renderItinerary(2);
+  assert.doesNotMatch(editor.innerHTML, /Điểm cũ/);
+  assert.match(editor.innerHTML, /Đà Lạt/);
+});
+
+test('Only the last order selected opens when payment histories arrive out of order', async () => {
+  const pending = new Map();
+  const opened = [];
+  const panel = { isConnected: true };
+  const context = vm.createContext({
+    document: { addEventListener() {} }, location: { hash: '#admin' },
+    adminTab: 'payments', $: selector => selector === '#admin-content' ? panel : null,
+    bookings: ['MG1', 'MG2'].map(id => ({ id, title: id, status: 'confirmed', total: 100 })),
+    operationsApi: path => new Promise(resolve => pending.set(path, resolve)),
+    modal: html => opened.push(html), esc: String, date: String, money: String,
+    todayInVietnam: () => '2026-12-10', bookingStatusLabel: booking => booking.status,
+  });
+  vm.runInContext(source, context);
+  const first = context.editBooking('MG1', true);
+  const second = context.editBooking('MG2', true);
+  pending.get('bookings/MG2/payments')({ payments: [] });
+  await second;
+  pending.get('bookings/MG1/payments')({ payments: [] });
+  await first;
+  assert.equal(opened.length, 1);
+  assert.match(opened[0], /MG2/);
+});
