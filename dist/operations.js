@@ -66,6 +66,7 @@ async function placeOrder(event, tourId) {
   if (!validateMingoForm(form, capacityError)) return;
   const button = form.querySelector('button[type="submit"]');
   if (button.disabled) return;
+  form.dataset.submitting = "true";
   button.disabled = true;
   const payload = { tourId, day, adults, children, name: fields.get('name'), phone: fields.get('phone'), expectedPrice: Number(form.dataset.price) };
   const signature = JSON.stringify({ userId: user.id, ...payload });
@@ -83,7 +84,8 @@ async function placeOrder(event, tourId) {
     showSubmissionError(form, error);
     return;
   } finally {
-    button.disabled = false;
+    delete form.dataset.submitting;
+    button.disabled = !form.querySelector('select[name="day"] option:not([value=""])');
   }
   location.hash = 'bookings';
   modal('<h2>Đặt tour thành công</h2><p>Mã đơn: <strong>' + esc(receipt.id) +

@@ -28,32 +28,39 @@ function province(name) {
 }
 function image(name, cls = "", metadata = null) {
   let m = metadata || window.IMAGE_MAP?.[name];
-  return m
+  return m?.url
     ? `<img class="${cls}" src="${esc(m.url)}" alt="${esc(name)}" loading="lazy"><small class="source">Nguồn ảnh: ${esc(m.source)}</small>`
     : `<div class="placeholder">${esc(name)} · Đang bổ sung ảnh</div>`;
 }
-function photo(name) {
-  const cover = tours.find((t) => t.place === name && t.cover)?.cover;
-  if (cover)
-    return `<img src="${esc(cover)}" alt="${esc(name)}" loading="lazy">`;
-  let m = window.IMAGE_MAP?.[name];
-  return m
-    ? `<img src="${esc(m.url)}" alt="${esc(name)}" loading="lazy">`
+function photo(name, metadata) {
+  return metadata?.url
+    ? `<img src="${esc(metadata.url)}" alt="${esc(name)}" loading="lazy">`
     : `<div class="placeholder">${esc(name)}</div>`;
 }
-function card(t) {
-  const p = province(t.province),
-    departure = t.dates[0],
-    seats = remaining(t, departure);
+function tourCover(tour, provinceId) {
+  return tour.cover
+    ? { url: tour.cover, source: tour.coverSource || "Quản trị viên cung cấp" }
+    : destinationMetadata(tour.place, provinceId, "attractions");
+}
+function photoCredit(metadata) {
+  return metadata?.url && metadata.source ? "Nguồn ảnh: " + metadata.source : "Đang bổ sung nguồn ảnh";
+}
+function card(t, from = "") {
+  const p = province(t.province);
+  const cover = tourCover(t, p.id);
+  const dates = t.dates.filter((day) => day >= from);
+  const departure = dates[0];
+  const seats = remaining(t, departure);
+  const href = "#tour/" + t.id + (from && departure ? "?day=" + departure : "");
   return `<article class="tour-card" onmouseenter="positionTourPreview(this)" onfocusin="positionTourPreview(this)">
-    <a href="#tour/${esc(t.id)}" class="tour">
-      <div class="photo">${photo(t.place)}<span class="badge">${t.days} NGÀY ${t.days - 1} ĐÊM</span>
+    <a href="${esc(href)}" class="tour">
+      <div class="photo">${photo(t.place, cover)}<span class="badge">${t.days} NGÀY ${t.days - 1} ĐÊM</span>
       </div>
-      <small class="source">${IMAGE_MAP?.[t.place] ? "Nguồn ảnh: " + esc(IMAGE_MAP[t.place].source) : "Đang bổ sung ảnh"}</small>
+      <small class="source">${esc(photoCredit(cover))}</small>
       <p class="tour-type">${esc(tourType(t))}</p>
       <p class="sub">${esc(t.province)}</p>
       <h3>${esc(t.title)}</h3>
-      <small>${t.dates.length} ngày khởi hành · Còn ${Math.max(0, seats)} chỗ</small>
+      <small>${dates.length} ngày khởi hành · Còn ${Math.max(0, seats)} chỗ</small>
     <div class="bottom">
     <div>
     <small>Từ </small>
@@ -203,7 +210,7 @@ function home() {
     <div class="grid">${tours
       .filter((t) => !t.hidden)
       .slice(0, 6)
-      .map(card)
+      .map((tour) => card(tour))
       .join("")}</div>
       </section>
       <section class="editorial">
@@ -330,14 +337,14 @@ function filterTours(showMore = false) {
         ? withinTourRange(tour.days, days)
         : days.mode === "0" || tour.days === Number(days.mode)) &&
       (!from || tour.dates.some((day) => day >= from)) &&
-      (tour.title + " " + tour.province)
+      [tour.title, tour.province, tour.place].join(" ")
         .toLocaleLowerCase("vi")
         .includes(query),
   );
   if (comparators[sort]) matches.sort(comparators[sort]);
   $("#count").textContent = wholeNumber(matches.length) + " hành trình phù hợp";
   $("#results").innerHTML = matches.length
-    ? matches.slice(0, visibleTours).map(card).join("")
+    ? matches.slice(0, visibleTours).map((tour) => card(tour, from)).join("")
     : '<div class="empty" style="grid-column:1/-1">' +
       "<h3>Chưa có tour phù hợp</h3>" +
       "<p>Thử thay đổi bộ lọc hoặc khám phá Điểm đến.</p>" +
@@ -399,17 +406,30 @@ function provincePage(id) {
     <h2>Đặc sản nên thử</h2>
     <p class="notice">Gợi ý thưởng thức, không mặc định bao gồm trong giá tour.</p>${minis(p.specialties, p.id, "specialties")}</section>
     <h2 id="province-tours" style="margin-bottom:25px">Tour đến ${esc(p.name)}</h2>
-      <div class="grid">${ts.length ? ts.map(card).join("") : '<p class="muted">Lịch tour đang được xây dựng. Bạn có thể khám phá các địa danh và món ăn ở trên.</p>'}</div>
+      <div class="grid">${ts.length ? ts.map((tour) => card(tour)).join("") : '<p class="muted">Lịch tour đang được xây dựng. Bạn có thể khám phá các địa danh và món ăn ở trên.</p>'}</div>
       </section>`;
 }
 function remaining(t, day) {
   return t.departures?.find((item) => item.day === day)?.remaining ?? 0;
 }
-function detail(id) {
+const unavailableDayLabel = "Ngày đã chọn hết chỗ hoặc đã đóng. Vui lòng chọn ngày khác.";
+
+function departureOptions(tour, selectedDay) {
+  if (!tour.dates.length) return '<option value="">Chưa có lịch còn chỗ</option>';
+  const unavailable = selectedDay && !tour.dates.includes(selectedDay);
+  const prompt = unavailable ? `<option value="" disabled selected>${unavailableDayLabel}</option>` : "";
+  return prompt + tour.dates.map((day) =>
+    `<option value="${day}"${day === selectedDay ? " selected" : ""}>${date(day)} — ${remaining(tour, day)} chỗ</option>`
+  ).join("");
+}
+
+function detail(id, query = new URLSearchParams()) {
   const t = tours.find((tour) => tour.id === id && !tour.hidden);
   if (!t)
     return '<div class="wrap">Tour đã ngừng bán hoặc không tồn tại.</div>';
   const p = province(t.province);
+  const cover = tourCover(t, p.id);
+  const selectedDay = query.get("day");
   return `<section class="wrap">
     <div class="breadcrumb">
     <a href="#tours">Lữ trình</a> / <a href="#province/${p.id}">${esc(t.province)}</a>
@@ -418,16 +438,11 @@ function detail(id) {
       <h1 class="detail-title">${esc(t.title)}</h1>
     <div class="detail-layout">
       <div class="detail-content">
-        <div class="detail-photo">${photo(t.place)}</div>
-        <div class="tour-gallery">${p.attractions
-          .filter((name) => IMAGE_MAP[name])
-          .map(
-            (n) =>
-              `<button type="button" onclick="selectTourPhoto(this)">${photo(n)}</button>`,
-          )
-          .join(
-            "",
-          )}</div><small class="source">Nguồn ảnh: ${esc(IMAGE_MAP?.[t.place]?.source || "Đang bổ sung")}</small>
+        <div class="detail-photo">${photo(t.place, cover)}</div>
+        <div class="tour-gallery">${p.attractions.map((name) => {
+          const metadata = destinationMetadata(name, p.id, "attractions");
+          return metadata.url ? `<button type="button" data-credit="${esc(photoCredit(metadata))}" onclick="selectTourPhoto(this)">${photo(name, metadata)}</button>` : "";
+        }).join("")}</div><small class="source" id="tour-photo-source">${esc(photoCredit(cover))}</small>
       <div class="tabs">
         <a href="#" onclick="event.preventDefault();$('#itinerary').scrollIntoView()">Lịch trình</a>
         <a href="#" onclick="event.preventDefault();$('#overview').scrollIntoView()">Tổng quan</a>
@@ -456,7 +471,7 @@ function detail(id) {
         <p class="notice">Gợi ý thưởng thức · Chi phí ăn uống tự túc.</p>${minis(p.specialties, p.id, "specialties")}</section>
       </div>
     <aside class="booking-panel"><div class="eyebrow">ĐẶT CHUYẾN ĐI</div><span class="price">${money(t.bookingPrice ?? t.price)}</span><small> / khách</small>${t.bookingPrice && t.bookingPrice < t.price ? ` <small class="muted"><s>${money(t.price)}</s></small>` : ""}
-    <form id="frm003_nv_dat_tour" data-price="${t.bookingPrice ?? t.price}" class="form operation-form" data-validated novalidate onsubmit="placeOrder(event,'${t.id}')"><label>Ngày khởi hành<select id="departure" name="day" required onchange="quote('${t.id}')">${t.dates.length ? "" : '<option value="">Chưa có lịch còn chỗ</option>'}${t.dates.map((d) => `<option value="${d}">${date(d)} — ${remaining(t, d)} chỗ</option>`).join("")}</select></label>${guestStepper(id, "people", "adults", "Người lớn", 1, 100)}
+    <form id="frm003_nv_dat_tour" data-price="${t.bookingPrice ?? t.price}" class="form operation-form" data-validated novalidate onsubmit="placeOrder(event,'${t.id}')"><label>Ngày khởi hành<select id="departure" name="day" required onchange="quote('${t.id}')">${departureOptions(t, selectedDay)}</select></label>${guestStepper(id, "people", "adults", "Người lớn", 1, 100)}
       ${guestStepper(id, "children", "children", "Trẻ em", 0, 99)}
       <p class="notice">Giá trẻ em bằng giá người lớn trong bản trải nghiệm. Mỗi khách sử dụng một chỗ.</p>
         <label>Họ tên người đại diện<input name="name" required maxlength="80" value="${esc(user?.name || "")}" autocomplete="name">
@@ -484,7 +499,7 @@ function detail(id) {
               province(x.province).region === p.region,
           )
           .slice(0, 3)
-          .map(card)
+          .map((tour) => card(tour))
           .join("")}</div></section></section>`;
 }
 function tourItinerary(tour) {
@@ -527,6 +542,7 @@ function selectTourPhoto(button) {
   if (main && selected) {
     main.src = selected.src;
     main.alt = selected.alt;
+    $("#tour-photo-source").textContent = button.dataset.credit;
   }
 }
 
@@ -789,18 +805,48 @@ function observeTourSections() {
   for (const section of sections) tourObserver.observe(section);
 }
 
+function restoreBookingForm(form, tourId) {
+  const fresh = $("#frm003_nv_dat_tour");
+  if (!fresh) return;
+  const day = form.elements.day;
+  if (day.innerHTML !== fresh.elements.day.innerHTML) {
+    const previousDay = day.value;
+    day.replaceChildren(...fresh.elements.day.options);
+    day.value = previousDay;
+    if (day.selectedIndex < 0) {
+      if (!day.querySelector('option[value=""]')) {
+        const prompt = new Option(unavailableDayLabel, "");
+        prompt.disabled = true;
+        day.add(prompt, 0);
+      }
+      day.value = "";
+    }
+  }
+  form.dataset.price = fresh.dataset.price;
+  form.querySelector('button[type="submit"]').disabled =
+    "submitting" in form.dataset || fresh.querySelector('button[type="submit"]').disabled;
+  fresh.replaceWith(form);
+  quote(tourId);
+}
+
 let lastRenderedHash;
+let lastRenderedUserId;
 
 function render() {
   const adminNav = $("#admin-nav");
   if (adminNav) adminNav.hidden = user?.role !== "admin";
   $("#account").textContent = user?.name || "Đăng nhập";
-  const filterValues = lastRenderedHash === location.hash
+  const samePage = lastRenderedHash === location.hash;
+  const bookingForm = samePage && lastRenderedUserId === user?.id
+    ? $("#frm003_nv_dat_tour") : null;
+  const focusedField = bookingForm?.contains(document.activeElement) ? document.activeElement : null;
+  const filterValues = samePage
     ? Array.from(document.querySelectorAll(
       "#home-tour-search :is(input, select), #frm010_dm_tra_cuu_tour .toolbar :is(input, select)",
     ), ({ id, value }) => [id, value])
     : [];
   lastRenderedHash = location.hash;
+  lastRenderedUserId = user?.id;
   const [path, query] = (location.hash.slice(1) || "home").split("?");
   const [page, id] = path.split("/");
   const views = {
@@ -814,7 +860,11 @@ function render() {
     profile: profilePage,
   };
   const view = Object.hasOwn(views, page) ? views[page] : home;
-  $("#app").innerHTML = view(id);
+  $("#app").innerHTML = view(id, new URLSearchParams(query));
+  if (bookingForm) {
+    restoreBookingForm(bookingForm, id);
+    if (focusedField?.isConnected) focusedField.focus({ preventScroll: true });
+  }
   if (page === "tours") {
     const filters = new URLSearchParams(query);
     $("#p").value =
@@ -881,7 +931,7 @@ async function openAdmin() {
       if (!adminScriptPromise)
         adminScriptPromise = new Promise((resolve, reject) => {
           const script = document.createElement("script");
-          script.src = "/admin.js?v=1";
+          script.src = "/admin.js?v=2";
           script.onload = resolve;
           script.onerror = () => {
             script.remove();
