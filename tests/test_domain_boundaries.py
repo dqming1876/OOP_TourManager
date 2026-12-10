@@ -133,6 +133,17 @@ class ReviewBoundaries(IsolatedAsyncioTestCase):
             self.assertEqual((await api(self.worker, path+'/'+item['id']+'/remove', {'version': 1}, self.admin)).status, 200)
         self.assertEqual((await api(self.worker, path+'/'+group[-1]['id']+'/remove', {'version': 1}, self.admin)).status, 409)
 
+    async def test_invalid_image_host_or_port_is_rejected_without_changing_destination(self):
+        path = '/api/ops/destinations'
+        original = json.loads((await api(self.worker, path)).body)['entries'][0]
+        for url in ('https://[', 'https://example.org:abc/image.jpg', 'https://no such host/image.jpg'):
+            with self.subTest(url=url):
+                response = await api(self.worker, path + '/' + original['id'], {
+                    **original, 'description': 'Ảnh điểm đến', 'url': url,
+                }, self.admin)
+                self.assertEqual((response.status, json.loads(response.body).get('field')), (400, 'url'))
+        self.assertEqual(json.loads((await api(self.worker, path)).body)['entries'][0], original)
+
 
 class SchemaUpgrade(TestCase):
     def test_old_tour_content_preserved_and_extracted(self):
