@@ -620,6 +620,7 @@ async function logout() {
     let r = await fetch("/api/auth/logout", { method: "POST" });
     if (!r.ok) throw Error();
     user = null;
+    document.dispatchEvent(new Event("mingo:logout"));
     bookings = [];
     location.hash = "home";
     render();

@@ -287,7 +287,7 @@ function createBookingFormElement(doc, draft, handlers = {}) {
   phoneInput.type = "tel";
   phoneInput.name = "phone";
   phoneInput.className = "chat-field-input";
-  phoneInput.setAttribute("maxlength", "20");
+  phoneInput.setAttribute("maxlength", "16");
   phoneInput.setAttribute("placeholder", "VD: 0912345678");
   phoneInput.value = typeof draft?.phone === "string" ? draft.phone : "";
   phoneField.appendChild(phoneLbl);
@@ -305,10 +305,10 @@ function createBookingFormElement(doc, draft, handlers = {}) {
   form.appendChild(previewRow);
 
   function updatePreview() {
-    const a = Number.parseInt(adultsInput.value, 10) || 0;
-    const c = Number.parseInt(childrenInput.value, 10) || 0;
+    const a = Number(adultsInput.value);
+    const c = Number(childrenInput.value);
     const totalGuests = Math.max(0, a) + Math.max(0, c);
-    previewAmount.textContent = selectedUnitPrice > 0 && totalGuests > 0
+    previewAmount.textContent = Number.isInteger(a) && Number.isInteger(c) && a >= 1 && c >= 0 && selectedUnitPrice > 0 && totalGuests > 0
       ? formatChatPrice(totalGuests * selectedUnitPrice)
       : "—";
   }
@@ -360,10 +360,10 @@ function createBookingFormElement(doc, draft, handlers = {}) {
     errEl.textContent = "";
     const tid = tourSelect ? tourSelect.value : selectedTourId;
     const dayVal = daySelect.value;
-    const adultsVal = Number.parseInt(adultsInput.value, 10);
-    const childrenVal = Number.parseInt(childrenInput.value, 10);
+    const adultsVal = Number(adultsInput.value);
+    const childrenVal = childrenInput.value === "" ? NaN : Number(childrenInput.value);
     const nameVal = nameInput.value.trim();
-    const phoneVal = phoneInput.value.trim();
+    const phoneVal = phoneInput.value.trim().replace(/\./g, "");
 
     if (!tid) {
       errEl.textContent = "Vui lòng chọn tour muốn đặt.";
@@ -390,7 +390,7 @@ function createBookingFormElement(doc, draft, handlers = {}) {
       errEl.textContent = "Vui lòng nhập họ tên người đại diện.";
       return;
     }
-    if (!/^(\+?84|0)[0-9 .\-]{8,14}$/.test(phoneVal)) {
+    if (!/^[0-9+ ()-]{9,16}$/.test(phoneVal) || phoneVal.replace(/\D/g, "").length < 8) {
       errEl.textContent = "Số điện thoại chưa hợp lệ (ví dụ: 0912345678).";
       return;
     }
@@ -663,6 +663,8 @@ function initMingoChatbot() {
   if (document.getElementById("mingo-chatbot")) return null;
 
   const doc = document;
+  let conversation = 0;
+  let activeBookingCard = null;
   const state = { open: false, busy: false, history: [], bookingDraft: null, confirmKey: null, confirmSig: null };
 
   const root = doc.createElement("aside");
@@ -812,14 +814,6 @@ function initMingoChatbot() {
     return {};
   }
 
-  function mergedDraftForRequest() {
-    const prefill = currentCustomerPrefill();
-    if (!state.bookingDraft) {
-      return Object.keys(prefill).length > 0 ? prefill : null;
-    }
-    return { ...prefill, ...state.bookingDraft };
-  }
-
   async function handleConfirmBooking(draft, confirmBtn, cancelBtn) {
     if (state.busy || confirmBtn.disabled) return;
     if (typeof user === "undefined" || !user) {
@@ -840,6 +834,7 @@ function initMingoChatbot() {
       return;
     }
 
+    const startedIn = conversation;
     const sig = JSON.stringify({
       userId: user.id,
       tourId: draft.tourId,
@@ -861,6 +856,8 @@ function initMingoChatbot() {
     confirmBtn.textContent = "Đang lưu đơn...";
     try {
       const receipt = await confirmChatBookingApi(fetch, draft, state.confirmKey);
+      if (startedIn !== conversation) return;
+      retireBookingCard();
       state.bookingDraft = null;
       state.confirmSig = null;
       state.confirmKey = null;
@@ -879,6 +876,7 @@ function initMingoChatbot() {
         receiptId: receipt.id,
       });
     } catch (error) {
+      if (startedIn !== conversation) return;
       confirmBtn.disabled = false;
       cancelBtn.disabled = false;
       confirmBtn.textContent = "Xác nhận đặt tour";
@@ -888,12 +886,13 @@ function initMingoChatbot() {
         isError: true,
       });
     } finally {
-      state.busy = false;
+      if (startedIn === conversation) state.busy = false;
     }
   }
 
   function handleCancelBooking(confirmBtn, cancelBtn) {
     if (state.busy) return;
+    retireBookingCard();
     state.bookingDraft = null;
     state.confirmSig = null;
     state.confirmKey = null;
@@ -912,15 +911,20 @@ function initMingoChatbot() {
       return;
     }
     state.bookingDraft = { ...filledDraft };
-    const summaryText =
-      `Điền phiếu đặt tour: ngày ${formatChatDate(filledDraft.day)}, ` +
-      `${filledDraft.adults} người lớn, ${filledDraft.children} trẻ em · ${filledDraft.name} (${filledDraft.phone})`;
-    const ok = await sendPrompt(summaryText);
+    const ok = await sendPrompt("Đã điền phiếu đặt tour.");
     if (ok) {
       if (typeof onDone === "function") onDone();
     } else if (typeof onRecover === "function") {
       onRecover();
     }
+  }
+
+  function retireBookingCard() {
+    if (!activeBookingCard) return;
+    for (const control of activeBookingCard.querySelectorAll("button, input, select")) {
+      control.disabled = true;
+    }
+    activeBookingCard = null;
   }
 
   function appendMessage(payload, { animate = true } = {}) {
@@ -937,6 +941,9 @@ function initMingoChatbot() {
       onCancelBooking: handleCancelBooking,
       onNavigate: handleNavigate,
     });
+    if (payload.bookingDraft) {
+      activeBookingCard = node.querySelector(".chat-confirm-card, .chat-booking-form");
+    }
     messagesEl.appendChild(node);
     scrollBottom();
   }
@@ -945,6 +952,13 @@ function initMingoChatbot() {
     while (messagesEl.firstChild) {
       messagesEl.removeChild(messagesEl.firstChild);
     }
+    conversation += 1;
+    activeBookingCard = null;
+    state.busy = false;
+    sendBtn.disabled = false;
+    input.disabled = false;
+    input.value = "";
+    typingEl.hidden = true;
     state.history = [];
     state.bookingDraft = null;
     state.confirmSig = null;
@@ -971,7 +985,8 @@ function initMingoChatbot() {
     appendMessage({ role: "user", text: message });
 
     const historySnapshot = state.history.slice(-6);
-    const draftPayload = mergedDraftForRequest();
+    const startedIn = conversation;
+    const draftPayload = state.bookingDraft;
     state.busy = true;
     sendBtn.disabled = true;
     input.disabled = true;
@@ -981,19 +996,22 @@ function initMingoChatbot() {
     let ok = false;
     try {
       const data = await requestChatApi(fetch, message, historySnapshot, draftPayload);
+      if (startedIn !== conversation) return false;
+      retireBookingCard();
       state.history.push({ role: "user", text: message });
       state.history.push({ role: "assistant", text: data.reply.slice(0, CHAT_MAX_LENGTH) });
       if (state.history.length > 6) {
         state.history = state.history.slice(-6);
       }
       if (data.bookingDraft && typeof data.bookingDraft === "object") {
-        const nextDraft = {};
+        const nextDraft = { ...currentCustomerPrefill(), active: true };
         for (const key of ["tourId", "day", "adults", "children", "name", "phone"]) {
           if (data.bookingDraft[key] !== null && data.bookingDraft[key] !== undefined && data.bookingDraft[key] !== "") {
             nextDraft[key] = data.bookingDraft[key];
           }
         }
         state.bookingDraft = nextDraft;
+        data.bookingDraft = { ...data.bookingDraft, ...nextDraft };
       } else {
         state.bookingDraft = null;
       }
@@ -1006,17 +1024,20 @@ function initMingoChatbot() {
       });
       ok = true;
     } catch (error) {
+      if (startedIn !== conversation) return false;
       appendMessage({
         role: "assistant",
         text: error?.message || "Mạng không ổn định, chưa thể nhận câu trả lời. Bạn vui lòng thử lại.",
         isError: true,
       });
     } finally {
-      state.busy = false;
-      sendBtn.disabled = false;
-      input.disabled = false;
-      typingEl.hidden = true;
-      if (state.open) input.focus();
+      if (startedIn === conversation) {
+        state.busy = false;
+        sendBtn.disabled = false;
+        input.disabled = false;
+        typingEl.hidden = true;
+        if (state.open) input.focus();
+      }
     }
     return ok;
   }
@@ -1039,6 +1060,7 @@ function initMingoChatbot() {
   input.addEventListener("input", () => {
     if (errorEl.textContent) errorEl.textContent = "";
   });
+  doc.addEventListener("mingo:logout", renderWelcome);
   doc.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && state.open) {
       setOpen(false);
