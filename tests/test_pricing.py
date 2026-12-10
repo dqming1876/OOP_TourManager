@@ -1,7 +1,8 @@
 import json
+from dataclasses import replace
 from unittest import IsolatedAsyncioTestCase, TestCase
 
-from backend.domain import Booking
+from backend.domain import Booking, ConflictError
 from backend.pricing import PercentageDiscount, StandardPrice, pricing_from_percent
 from backend.repositories import BookingRepository
 from scripts.sqlite_worker import LocalWorker
@@ -54,6 +55,12 @@ class TestBookingPriceSnapshot(IsolatedAsyncioTestCase):
 
         repository = BookingRepository(PriceChangeBeforeWrite(), PercentageDiscount(10))
         self.assertFalse(await repository.place_booking(self.booking, TODAY))
+        for list_price, quoted_price in ((500_000, 450_000), (600_001, 540_000)):
+            with self.subTest(list_price=list_price):
+                self.worker.database.execute("UPDATE tours SET price = ? WHERE id = ?", (list_price, ORDER["tourId"]))
+                with self.assertRaises(ConflictError) as error:
+                    await repository.place_booking(replace(self.booking, unit_price=quoted_price), TODAY)
+                self.assertEqual(error.exception.field, "expectedPrice")
         self.assertEqual(self.worker.database.execute("SELECT count(*) FROM bookings").fetchone()[0], 0)
         self.assertEqual(self.worker.database.execute("SELECT reserved FROM departures").fetchone()[0], 0)
 
