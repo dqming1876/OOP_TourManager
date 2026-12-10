@@ -24,7 +24,8 @@ def mutations():
         ('password-minimum', 'backend/services.py', 'text_length(password) < 6', 'text_length(password) < 5'),
         ('login-threshold', 'backend/repositories.py', 'login_attempts.count < 12', 'login_attempts.count < 13'),
         ('d1-trigger-count', 'entry.py', '''result = await self.prepare(sql.rstrip().rstrip(";") + " RETURNING 1 AS changed", values).all()
-        return len(result["results"])''', '''result = await self.prepare(sql, values).run()
+        data = result.to_py() if isinstance(result, JsProxy) else result
+        return len(data["results"])''', '''result = await self.prepare(sql, values).run()
         return int(result.meta.changes)'''),
     ]
     for name, file, old, new in cases:
